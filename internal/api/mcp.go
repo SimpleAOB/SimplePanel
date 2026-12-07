@@ -36,7 +36,7 @@ import (
 var mcpProtocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 const mcpInstructions = `SimplePanel runs apps and databases as Docker Swarm services on this server.
-Projects group services; services in a project share a private network and reach each other by name (e.g. "db").
+Projects group services; services in a project share a private network and reach each other by name (e.g. "db"). Services in other projects can't reach them: to connect apps to a service, put them in the same project.
 Refer to a service as "project/name" (or its numeric id) and to a project by name or id.
 Typical flow: list_projects -> get_service -> change it (update_service, set_env, add_domain) -> deploy with wait=true -> get_logs if it fails.
 Config changes only take effect after deploy.

@@ -64,6 +64,10 @@ func (f *fakeEngine) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Write([]byte(`{"ID":"s1","Version":{"Index":1}}`))
+	case p == "/networks":
+		w.Write([]byte(`[]`))
+	case p == "/containers/json": // no proxy running
+		w.Write([]byte(`[]`))
 	case p == "/tasks":
 		w.Write([]byte(`[{"ID":"t1","Status":{"State":"running"},"Spec":{"ContainerSpec":{"Image":"ghcr.io/acme/app@sha256:abc"}}}]`))
 	default:

@@ -344,12 +344,14 @@ func (c *Client) NetworkExists(ctx context.Context, name string) (bool, error) {
 }
 
 // NetworkEnsure creates a swarm-scoped overlay network if it doesn't exist.
-func (c *Client) NetworkEnsure(ctx context.Context, name string, labels map[string]string) error {
+// An attachable network also takes containers that Swarm didn't start
+// there (see NetworkConnect).
+func (c *Client) NetworkEnsure(ctx context.Context, name string, labels map[string]string, attachable bool) error {
 	ok, err := c.NetworkExists(ctx, name)
 	if err != nil || ok {
 		return err
 	}
-	body := map[string]any{"Name": name, "Driver": "overlay", "Attachable": false, "Labels": labels}
+	body := map[string]any{"Name": name, "Driver": "overlay", "Attachable": attachable, "Labels": labels}
 	err = c.doJSON(ctx, http.MethodPost, "/networks/create", nil, body, nil)
 	if err != nil {
 		// Another caller may have created it concurrently.
@@ -367,6 +369,123 @@ func (c *Client) NetworkRemove(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+// Network is the subset of a network we use.
+type Network struct {
+	ID         string
+	Name       string
+	Attachable bool
+	Labels     map[string]string
+	IPAM       struct {
+		Config []IPAMConfig
+	}
+}
+
+// IPAMConfig is one address range of a network. IPRange, if set, is the
+// part of Subnet that Docker hands out by itself.
+type IPAMConfig struct {
+	Subnet  string `json:",omitempty"`
+	IPRange string `json:",omitempty"`
+}
+
+// NetworkCreate creates a swarm-scoped overlay network with fixed address
+// ranges. Being there already is not an error.
+func (c *Client) NetworkCreate(ctx context.Context, name string, labels map[string]string, attachable bool, ipam []IPAMConfig) error {
+	body := map[string]any{"Name": name, "Driver": "overlay", "Attachable": attachable, "Labels": labels,
+		"CheckDuplicate": true, "IPAM": map[string]any{"Driver": "default", "Config": ipam}}
+	err := c.doJSON(ctx, http.MethodPost, "/networks/create", nil, body, nil)
+	if err != nil {
+		if ok, _ := c.NetworkExists(ctx, name); ok {
+			return nil
+		}
+	}
+	return err
+}
+
+// Networks lists every network.
+func (c *Client) Networks(ctx context.Context) ([]Network, error) {
+	var out []Network
+	err := c.doJSON(ctx, http.MethodGet, "/networks", nil, nil, &out)
+	return out, err
+}
+
+// NetworkInspect returns a network by name or ID.
+func (c *Client) NetworkInspect(ctx context.Context, name string) (*Network, error) {
+	var n Network
+	if err := c.doJSON(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil, nil, &n); err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+// NetworksByLabel lists networks carrying label ("key" or "key=value").
+func (c *Client) NetworksByLabel(ctx context.Context, label string) ([]Network, error) {
+	f, _ := json.Marshal(map[string][]string{"label": {label}})
+	var out []Network
+	err := c.doJSON(ctx, http.MethodGet, "/networks", url.Values{"filters": {string(f)}}, nil, &out)
+	return out, err
+}
+
+// NetworkConnect attaches a running container to an attachable network,
+// with a fixed address unless ip is empty. Being attached already is not
+// an error.
+func (c *Client) NetworkConnect(ctx context.Context, network, container, ip string) error {
+	body := map[string]any{"Container": container}
+	if ip != "" {
+		body["EndpointConfig"] = map[string]any{"IPAMConfig": map[string]any{"IPv4Address": ip}}
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/networks/"+url.PathEscape(network)+"/connect", nil, body, nil)
+	var de *APIError
+	if errors.As(err, &de) && strings.Contains(de.Message, "already exists") {
+		return nil
+	}
+	return err
+}
+
+// NetworkDisconnect detaches a container from a network. A container that
+// isn't attached, or is gone, is not an error.
+func (c *Client) NetworkDisconnect(ctx context.Context, network, container string) error {
+	err := c.doJSON(ctx, http.MethodPost, "/networks/"+url.PathEscape(network)+"/disconnect", nil,
+		map[string]any{"Container": container, "Force": true}, nil)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	var de *APIError
+	if errors.As(err, &de) && strings.Contains(de.Message, "is not connected") {
+		return nil
+	}
+	return err
+}
+
+// NetContainer is a running container and the networks it is attached to
+// (network name -> network ID).
+type NetContainer struct {
+	ID       string
+	Networks map[string]string
+}
+
+// ContainersByLabel lists running containers on this node carrying label,
+// with their networks.
+func (c *Client) ContainersByLabel(ctx context.Context, label string) ([]NetContainer, error) {
+	f, _ := json.Marshal(map[string][]string{"label": {label}, "status": {"running"}})
+	var raw []struct {
+		ID              string `json:"Id"`
+		NetworkSettings struct {
+			Networks map[string]struct{ NetworkID string }
+		}
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/containers/json", url.Values{"filters": {string(f)}}, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]NetContainer, len(raw))
+	for i, r := range raw {
+		out[i] = NetContainer{ID: r.ID, Networks: map[string]string{}}
+		for name, n := range r.NetworkSettings.Networks {
+			out[i].Networks[name] = n.NetworkID
+		}
+	}
+	return out, nil
 }
 
 // VolumeExists reports whether a named volume exists.

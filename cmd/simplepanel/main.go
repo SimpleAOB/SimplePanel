@@ -102,6 +102,8 @@ func run(log *slog.Logger) error {
 
 	dm := deploy.NewManager(deploy.Config{
 		Network:      env("SP_NETWORK", "simplepanel"),
+		ProxySvc:     env("SP_PROXY_SERVICE", "simplepanel-traefik"),
+		EdgePool:     env("SP_EDGE_POOL", deploy.DefaultEdgePool),
 		ProxyDir:     env("SP_TRAEFIK_DIR", "/etc/traefik/dynamic"),
 		WorkDir:      workDir,
 		PanelSvc:     env("SP_PANEL_SERVICE", "simplepanel"),
@@ -169,6 +171,14 @@ func run(log *slog.Logger) error {
 	if err := dm.SyncProxy(ctx); err != nil {
 		log.Warn("could not write proxy config", "err", err)
 	}
+
+	// Each project's apps get their own network: attach the proxy to every
+	// project, then move apps deployed before that off the shared network.
+	if err := dm.SyncProxyNetworks(ctx); err != nil {
+		log.Warn("could not attach the proxy to project networks", "err", err)
+	}
+	dm.WatchProxyNetworks(ctx)
+	go dm.MigrateNetworks(ctx)
 
 	crons.Start(ctx)
 	dm.StartRunArchiver(ctx)
