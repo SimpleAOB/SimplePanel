@@ -17,6 +17,7 @@ import (
 
 	"github.com/SimpleAOB/SimplePanel/internal/api"
 	"github.com/SimpleAOB/SimplePanel/internal/backup"
+	"github.com/SimpleAOB/SimplePanel/internal/cleanup"
 	"github.com/SimpleAOB/SimplePanel/internal/cron"
 	"github.com/SimpleAOB/SimplePanel/internal/deploy"
 	"github.com/SimpleAOB/SimplePanel/internal/docker"
@@ -196,6 +197,12 @@ func run(log *slog.Logger) error {
 	}, st, dc, notifier, log)
 	updater.Run(ctx)
 	srv.UseUpdater(updater)
+
+	// Old build images, images of deleted apps, untagged leftovers and
+	// build cache: removed daily, never volumes.
+	cleaner := cleanup.New(cleanup.Config{PanelRepo: env("SP_UPDATE_IMAGE", update.DefaultImage), DiskPath: dataDir}, st, dc, log)
+	cleaner.Start(ctx)
+	srv.UseCleanup(cleaner)
 
 	hs := &http.Server{
 		Addr:              listen,

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/SimpleAOB/SimplePanel/internal/backup"
+	"github.com/SimpleAOB/SimplePanel/internal/cleanup"
 	"github.com/SimpleAOB/SimplePanel/internal/cron"
 	"github.com/SimpleAOB/SimplePanel/internal/deploy"
 	"github.com/SimpleAOB/SimplePanel/internal/docker"
@@ -58,6 +59,8 @@ type Server struct {
 	loginFails   *limiter // failed sign-ins per IP
 	hookLimit    *limiter
 	mcpAuthLimit *limiter // failed MCP token attempts per IP
+
+	cleanup *cleanup.Service
 
 	registry   *docker.RegistryClient
 	imageLimit *limiter // image lookups per user
@@ -117,6 +120,9 @@ func (s *Server) Handler() http.Handler {
 	a("GET /api/system", s.system)
 	a("GET /api/capacity", s.getCapacity)
 	a("PUT /api/capacity/settings", s.putCapacitySettings)
+	a("GET /api/cleanup", s.getCleanup)
+	a("PUT /api/cleanup/settings", s.putCleanupSettings)
+	a("POST /api/cleanup/run", s.runCleanup)
 	a("GET /api/docker", func(w http.ResponseWriter, r *http.Request, _ *store.User) { writeJSON(w, 200, s.docker.Health()) })
 	a("PUT /api/settings", s.putSettings)
 	a("GET /api/tokens", s.listTokens)

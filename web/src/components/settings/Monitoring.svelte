@@ -3,6 +3,7 @@
   import { api } from '../../lib/api.js';
   import { ui } from '../../lib/state.svelte.js';
   import ServerMemory from './ServerMemory.svelte';
+  import DiskCleanup from './DiskCleanup.svelte';
 
   let s = $state(null);
   let defaults = $state(null);
@@ -49,6 +50,8 @@
 </section>
 
 <ServerMemory />
+
+<DiskCleanup />
 
 {#if err}<p class="error">{err}</p>{/if}
 {#if s}
