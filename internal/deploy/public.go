@@ -141,13 +141,8 @@ func (m *Manager) ApplyPublic(ctx context.Context, a *store.App) error {
 	if err != nil {
 		return err
 	}
-	m.netMu.Lock()
-	err = m.docker.NetworkEnsure(ctx, ProjectNetwork(a.ProjectName), map[string]string{
-		"simplepanel.managed": "true", "simplepanel.project": a.ProjectName,
-	})
-	m.netMu.Unlock()
-	if err != nil {
-		return fmt.Errorf("create project network: %w", err)
+	if err := m.ensureNetworks(ctx, a.ProjectName, false); err != nil {
+		return err
 	}
 	start := time.Now()
 	existing, err := m.docker.ServiceInspect(ctx, spec.Name)

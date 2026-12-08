@@ -27,7 +27,9 @@ import (
 
 // Config holds the deployer's environment.
 type Config struct {
-	Network   string // overlay network apps join, e.g. "simplepanel"
+	Network   string // shared overlay network of the panel and the proxy, e.g. "simplepanel"
+	ProxySvc  string // reverse proxy's Swarm service (default "simplepanel-traefik")
+	EdgePool  string // address block for project edge networks (default DefaultEdgePool)
 	ProxyDir  string // Traefik dynamic config folder
 	WorkDir   string // scratch space for git clones
 	PanelHost string // optional: route this domain to the panel itself
@@ -668,11 +670,12 @@ func (m *Manager) ServiceSpec(app *store.App, image string) (docker.ServiceSpec,
 	}
 	replicas := uint64(max(app.Replicas, 0))
 	// Every app joins its project's private network (with its short name as
-	// an alias). Only regular apps join the shared proxy network; databases
-	// stay private to the project.
+	// an alias). Regular apps also join the project's edge network, which
+	// only the proxy shares; databases stay private to the project. No
+	// service joins a network of another project (see network.go).
 	networks := []docker.NetworkAttach{{Target: ProjectNetwork(app.ProjectName), Aliases: []string{app.Name}}}
 	if !app.IsDatabase() {
-		networks = append(networks, docker.NetworkAttach{Target: m.cfg.Network})
+		networks = append(networks, docker.NetworkAttach{Target: EdgeNetwork(app.ProjectName)})
 	}
 	labels["simplepanel.kind"] = orDefault(app.Kind, "app")
 	spec := docker.ServiceSpec{
@@ -725,13 +728,8 @@ func (m *Manager) applyService(ctx context.Context, app *store.App, image string
 	if err != nil {
 		return err
 	}
-	m.netMu.Lock()
-	err = m.docker.NetworkEnsure(ctx, ProjectNetwork(app.ProjectName), map[string]string{
-		"simplepanel.managed": "true", "simplepanel.project": app.ProjectName,
-	})
-	m.netMu.Unlock()
-	if err != nil {
-		return fmt.Errorf("create project network: %w", err)
+	if err := m.ensureNetworks(ctx, app.ProjectName, !app.IsDatabase()); err != nil {
+		return err
 	}
 	existing, err := m.docker.ServiceInspect(ctx, spec.Name)
 	switch {
@@ -755,6 +753,12 @@ func (m *Manager) applyService(ctx context.Context, app *store.App, image string
 	}
 	if app.Replicas == 0 {
 		return nil
+	}
+	if !app.IsDatabase() {
+		// Usually a no-op; the project's first app waits for its task.
+		if err := m.attachProxy(ctx, app.ProjectName); err != nil {
+			lb.Printf("Warning: domains may not reach the app yet: %v", err)
+		}
 	}
 	return m.waitHealthy(ctx, spec.Name, image, lb)
 }
@@ -856,7 +860,21 @@ func (m *Manager) Scale(ctx context.Context, app *store.App, replicas uint64) er
 		return errors.New("service is not replicated")
 	}
 	svc.Spec.Mode.Replicated.Replicas = replicas
-	return m.docker.ServiceUpdate(ctx, svc.ID, svc.Version.Index, svc.Spec, nil, true)
+	if err := m.docker.ServiceUpdate(ctx, svc.ID, svc.Version.Index, svc.Spec, nil, true); err != nil {
+		return err
+	}
+	if replicas > 0 && !app.IsDatabase() {
+		// A project whose apps were all stopped has no network up on this
+		// server for the proxy to join until the app's task starts.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), attachWait+30*time.Second)
+			defer cancel()
+			if err := m.attachProxy(ctx, app.ProjectName); err != nil {
+				m.log.Warn("attaching the proxy", "project", app.ProjectName, "err", err)
+			}
+		}()
+	}
+	return nil
 }
 
 // Remove deletes the app's service. Named volumes are kept on purpose.
@@ -868,17 +886,21 @@ func (m *Manager) Remove(ctx context.Context, app *store.App) error {
 	return m.docker.ServiceRemove(ctx, app.ServiceName())
 }
 
-// RemoveProjectNetwork deletes a project's network once its services are
+// RemoveProjectNetwork deletes a project's networks once its services are
 // gone. Swarm needs a moment to detach tasks, so it retries in the background.
 func (m *Manager) RemoveProjectNetwork(project string) {
 	go func() {
+		var err error
 		for i := 0; i < 10; i++ {
 			time.Sleep(3 * time.Second)
-			if err := m.docker.NetworkRemove(context.Background(), ProjectNetwork(project)); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err = m.removeProjectNetworks(ctx, project)
+			cancel()
+			if err == nil {
 				return
 			}
 		}
-		m.log.Warn("could not remove project network", "network", ProjectNetwork(project))
+		m.log.Warn("could not remove project networks", "project", project, "err", err)
 	}()
 }
 

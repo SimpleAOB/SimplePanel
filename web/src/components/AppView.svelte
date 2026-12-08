@@ -73,6 +73,7 @@
   ]);
   // Internal addresses: every service joins its project's private network
   // under its short name, and its Swarm name works from that network too.
+  // Neither works from another project: projects don't share a network.
   let internalPort = $derived.by(() => {
     if (!detail) return 0;
     if (isDb) return detail.database?.port || 0;
@@ -88,7 +89,7 @@
     const end = isDb ? '' : '/';
     return [
       ['Short name', `${scheme}${detail.app.name}${tail}${end}`, 'From services in this project'],
-      ['Full name', `${scheme}${detail.serviceName}${tail}${end}`, 'The Swarm service name'],
+      ['Full name', `${scheme}${detail.serviceName}${tail}${end}`, 'The Swarm service name, also only in this project'],
     ];
   });
   // The last deploy failed and nothing newer replaced it.
@@ -552,7 +553,7 @@
         <h3>Internal address</h3>
         <p class="muted">
           Other apps and databases in this project can reach {isDb ? 'this database' : 'this app'} over the project's private network,
-          without going through the internet.
+          without going through the internet. Services in other projects can't.
         </p>
         <dl class="conn routes">
           {#each internalRoutes as [label, val, hint]}

@@ -17,7 +17,7 @@ an advanced view for everything else**.
           │  Traefik v3        │  routes by Host(), gets Let's Encrypt certs
           │  (file provider)   │  NO docker socket mounted
           └─────────┬──────────┘
-                    │  overlay network "simplepanel"
+                    │  one network per project (sp_<project>_web)
      ┌──────────────┼────────────────────────┐
      │              │                        │
 ┌────▼─────┐  ┌─────▼─────┐            ┌─────▼─────┐
@@ -34,12 +34,34 @@ Everything, SimplePanel included, runs as a Docker Swarm service.
 
 ### Networks
 
-- `simplepanel`: shared overlay network for Traefik, the panel and every
-  regular app, so Traefik can reach apps by service name.
-- `sp_<project>`: one private overlay network per project. Every app and
-  database in the project joins it, with its short name as an alias
-  (`db`, `api`). **Databases join only this network**, so they are not
-  reachable from other projects or from the proxy.
+Projects are isolated from each other: no network is shared by services of
+two projects, so project A's API can't reach project B's database or apps.
+
+- `simplepanel`: overlay network for Traefik and the panel only.
+- `sp_<project>`: the project's private network. Every app and database in
+  the project joins it, with its short name as an alias (`db`, `api`).
+  **Databases join only this network**, so the proxy can't reach them
+  either.
+- `sp_<project>_web` (attachable): the project's regular apps and Traefik,
+  so domains reach the apps. Created with the project's first app.
+
+Traefik is attached to each `sp_<project>_web` network live
+(`POST /networks/{id}/connect`) instead of through its Swarm spec, because a
+spec change restarts Traefik and would drop every site on the server for a
+moment whenever a project is created. The panel re-attaches a Traefik
+container that Swarm restarted within a few seconds (`WatchProxyNetworks`).
+Two Docker quirks shape this: a Swarm-managed container can only be
+attached to a network that a task already uses on the server (so the
+project's first app starts before the proxy joins), and Swarm doesn't know
+the address such an attachment takes (so it could give it to a new task).
+Each `sp_<project>_web` network therefore gets its own /24 from
+`10.250.0.0/15` (`SP_EDGE_POOL`); Swarm hands out only `.128-.254` to tasks
+and the proxy takes a fixed address from `.2` up.
+On upgrade from a version with a shared app network, `MigrateNetworks` moves
+each app onto its project's network with a start-first rolling update, one
+app at a time (sites stay up; a small server runs at most one extra copy).
+Apps can no longer reach the panel's port 3000 from inside; they use its
+public address like any other client.
 
 ## Components
 
