@@ -73,6 +73,26 @@ func TestPlanNeverRemovesWhatIsUsed(t *testing.T) {
 	}
 }
 
+func TestPlanProtectsImagesReferencedByID(t *testing.T) {
+	in := Inputs{
+		Images: []docker.ImageSummary{
+			img("sha256:a1", 100, "simplepanel/shop_web:1"),
+			img("sha256:a2", 100, "simplepanel/shop_web:2"), // previous spec, by ID
+			img("sha256:a3", 100, "simplepanel/shop_web:3"),
+			img("sha256:a4", 100, "simplepanel/shop_web:4"),
+			img("sha256:b1", 100, "simplepanel/gone_api:1"), // deleted app, still referenced by ID
+		},
+		ServiceRefs: []string{"sha256:a4", "sha256:a2", "sha256:b1"},
+		AppServices: map[string]bool{"shop_web": true},
+		Keep:        1,
+	}
+	got := refs(Plan(in))
+	want := []string{"simplepanel/shop_web:1 old-build", "simplepanel/shop_web:3 old-build"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
 func TestPlanPanelImages(t *testing.T) {
 	in := Inputs{
 		Images: []docker.ImageSummary{

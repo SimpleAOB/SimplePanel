@@ -80,7 +80,9 @@ func Plan(in Inputs) []Removal {
 	keep := max(in.Keep, 1)
 	refs := protectedRefs(in.ServiceRefs)
 	protected := func(img docker.ImageSummary) bool {
-		if in.InUse[img.ID] {
+		// Services can name an image by ID (sha256:...), which Swarm
+		// never tries to pull; that covers rollback targets too.
+		if in.InUse[img.ID] || refs[img.ID] {
 			return true
 		}
 		for _, t := range img.RepoTags {
