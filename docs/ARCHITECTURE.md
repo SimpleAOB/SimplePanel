@@ -460,9 +460,10 @@ similar to deploy). Code: `internal/deploy/dbquery.go`, `mongoparse.go`,
   the user's text as their own commands (psql's `\!` and mysql's `system`
   run a shell in the container): psql refuses a query that starts with a
   backslash, MySQL/MariaDB queries reach the server hex-encoded through
-  `PREPARE` (one statement, so the session's time limit can't be lifted),
-  and Redis commands can't start with a `-` option. PostgreSQL queries that
-  outlive the time limit are ended with `pg_terminate_backend`.
+  `PREPARE` (one statement at a time), and Redis commands can't start with
+  a `-` option. Queries that outlive the time limit (a user can lift its own
+  `statement_timeout`; MySQL's `max_execution_time` only covers SELECT) are
+  ended with `pg_terminate_backend` or `KILL` when the panel stops waiting.
 - **MongoDB queries are parsed, not evaluated.** `db.orders.find({...}).sort(...)`
   is parsed by the panel into collection, method and Extended JSON
   arguments and handed to a fixed mongosh script as data, so no JavaScript

@@ -295,7 +295,14 @@ func (s *Server) loadJob(w http.ResponseWriter, r *http.Request, u *store.User, 
 		return nil, false
 	}
 	if j.AppID == nil {
-		return j, requireAdmin(w, u)
+		if !requireAdmin(w, u) {
+			return nil, false
+		}
+		if u.Token != nil && r.Method != http.MethodGet {
+			writeErr(w, 403, panelBackupSessionOnly)
+			return nil, false
+		}
+		return j, true
 	}
 	if _, ok := s.loadAppID(w, r, u, *j.AppID, need); !ok {
 		return nil, false

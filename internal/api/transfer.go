@@ -464,7 +464,11 @@ func (s *Server) importHandler(w http.ResponseWriter, r *http.Request, u *store.
 		}
 	}
 	for _, ps := range plans {
-		ps.app.ProjectID = project.ID
+		ps.app.ProjectID, ps.app.ProjectName = project.ID, project.Name
+		if msg := s.autoHostTaken(ctx, ps.app); msg != "" {
+			ps.app.AutoDomain = false
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %s, so it was turned off", ps.app.Name, msg))
+		}
 		if err := s.store.CreateApp(ctx, ps.app); err != nil {
 			s.storeErr(w, err)
 			return

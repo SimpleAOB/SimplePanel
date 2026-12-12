@@ -104,3 +104,15 @@ func TestAuditNoLocalRetryForMissingImages(t *testing.T) {
 		t.Error("rate limit no longer retried")
 	}
 }
+
+func TestAuditDockerfileImages(t *testing.T) {
+	refs, why := dockerfileImages("# syntax comment\nFROM --platform=linux/amd64 node:22 AS build\nRUN echo \\\n  hi\nFROM build AS second\nCOPY --from=build /a /b\nCOPY --from=0 /a /b\nCOPY --from=nginx:1.27 /etc/nginx /x\nFROM scratch\n")
+	if why != "" || strings.Join(refs, ",") != "node:22,nginx:1.27" {
+		t.Fatalf("got %v %q", refs, why)
+	}
+	for _, df := range []string{"ARG B=simplepanel/a_b:1\nFROM $B\n", "FROM x\nCOPY --from=${I} / /\n", "# escape=`\nFROM x\n", "FROM x\nONBUILD COPY --from=y / /\n"} {
+		if _, why := dockerfileImages(df); why == "" {
+			t.Errorf("%q: accepted", df)
+		}
+	}
+}

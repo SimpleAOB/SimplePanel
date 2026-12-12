@@ -52,6 +52,15 @@ func TestAuditCrossProjectDomains(t *testing.T) {
 	// Admins may share a host on purpose.
 	must(owner, "POST", "/apps/"+itoa(mine.ID)+"/domains", `{"host":"shop.example.com/api"}`, 201)
 
+	// An app whose automatic subdomain is another app's ("web-shop" in
+	// "prod" vs "web" in "shop-prod") is refused.
+	var shopProd struct{ ID int64 }
+	_ = json.Unmarshal([]byte(must(owner, "POST", "/projects", `{"name":"shop-prod"}`, 201)), &shopProd)
+	must(owner, "POST", "/projects/"+itoa(shopProd.ID)+"/apps", `{"name":"web","source":"image","image":"nginx:1.27"}`, 201)
+	var prod struct{ ID int64 }
+	_ = json.Unmarshal([]byte(must(owner, "POST", "/projects", `{"name":"prod"}`, 201)), &prod)
+	must(owner, "POST", "/projects/"+itoa(prod.ID)+"/apps", `{"name":"web-shop","source":"image","image":"nginx:1.27"}`, 409)
+
 	// Images the panel builds, and image ID prefixes, can't be run directly.
 	for _, img := range []string{"simplepanel/alpha_web:3", "docker.io/simplepanel/alpha_web:3", "764c8a", "sha256:764c8a"} {
 		must(dev, "POST", "/projects/"+itoa(beta.ID)+"/apps", `{"name":"img","source":"image","image":"`+img+`"}`, 400)

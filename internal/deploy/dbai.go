@@ -337,10 +337,12 @@ func (m *Manager) sqlQuery(ctx context.Context, app *store.App, user, password, 
 			"-U", user, "-d", vars[e.dbVar], "-c", sql},
 			[]string{"PGPASSWORD=" + password, fmt.Sprintf("PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=%d", timeout.Milliseconds())}, max)
 		if err != nil {
-			// A read-only user can lift its own statement_timeout, and the
-			// backend keeps running after the panel gives up on the exec:
-			// end any of this user's queries that outlived the time limit.
-			m.terminateSlowPG(app, user, timeout)
+			if ctx.Err() != nil {
+				// A read-only user can lift its own statement_timeout, and
+				// the backend keeps running after the panel gives up on the
+				// exec: end this user's queries that outlived the limit.
+				m.terminateSlowPG(app, user, timeout)
+			}
 			return nil, err
 		}
 		return parseCSVMax(out, maxRows)
@@ -357,6 +359,12 @@ func (m *Manager) sqlQuery(ctx context.Context, app *store.App, user, password, 
 			"-u", user, "-D", vars[e.dbVar], "-e", mysqlPrepared(to, sql)},
 			[]string{"MYSQL_PWD=" + password}, max)
 		if err != nil {
+			if ctx.Err() != nil {
+				// MySQL's max_execution_time only covers SELECT (not DO
+				// SLEEP(), and a query hint can raise it): end this user's
+				// statements that outlived the limit.
+				m.killSlowMySQL(app, user, timeout)
+			}
 			return nil, err
 		}
 		return parseTSVMax(out, maxRows), nil
@@ -384,6 +392,26 @@ func (m *Manager) terminateSlowPG(app *store.App, user string, timeout time.Dura
 	}
 	_, _ = m.adminExec(ctx, app, fmt.Sprintf(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
 WHERE usename = '%s' AND state <> 'idle' AND now() - query_start > interval '%d seconds';`, user, secs))
+}
+
+// killSlowMySQL ends user's statements that have run longer than timeout.
+func (m *Manager) killSlowMySQL(app *store.App, user string, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	secs := max(int(timeout.Seconds()), 1)
+	out, err := m.adminExec(ctx, app, fmt.Sprintf(`SELECT id FROM information_schema.PROCESSLIST WHERE user = '%s' AND command <> 'Sleep' AND time >= %d;`, user, secs))
+	if err != nil {
+		return
+	}
+	var kill strings.Builder
+	for _, f := range strings.Fields(out) {
+		if id, err := strconv.ParseUint(f, 10, 64); err == nil {
+			fmt.Fprintf(&kill, "KILL %d; ", id)
+		}
+	}
+	if kill.Len() > 0 {
+		_, _ = m.adminExec(ctx, app, kill.String())
+	}
 }
 
 // explainSQL asks the database for q's plan instead of its rows.

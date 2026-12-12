@@ -549,6 +549,10 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, u *store.User
 		writeErr(w, 409, msg)
 		return
 	}
+	if msg := s.autoHostTaken(r.Context(), a); msg != "" {
+		writeErr(w, 409, msg)
+		return
+	}
 	if in.GitProviderID != nil && *in.GitProviderID != 0 {
 		if err := s.linkRepo(r, a, *in.GitProviderID, deref(in.GitRepo)); err != nil {
 			writeErr(w, 400, err.Error())
@@ -813,7 +817,7 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, u *store.User
 	if !readJSON(w, r, &in) {
 		return
 	}
-	oldPorts := slices.Clone(a.Ports)
+	oldPorts, hadAuto := slices.Clone(a.Ports), a.AutoDomain
 	if err := in.apply(a); err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -821,6 +825,12 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, u *store.User
 	if msg := s.portsTaken(r.Context(), u, a, oldPorts); msg != "" {
 		writeErr(w, 409, msg)
 		return
+	}
+	if !hadAuto {
+		if msg := s.autoHostTaken(r.Context(), a); msg != "" {
+			writeErr(w, 409, msg)
+			return
+		}
 	}
 	if in.GitProviderID != nil && a.Source == "git" {
 		if err := s.linkRepo(r, a, *in.GitProviderID, deref(in.GitRepo)); err != nil {
@@ -1187,6 +1197,41 @@ func (s *Server) hostElsewhere(ctx context.Context, u *store.User, a *store.App,
 			if apps[i].ProjectID != a.ProjectID && deploy.AutoHost(&apps[i], base) == host {
 				return fmt.Sprintf(msg, host)
 			}
+		}
+	}
+	return ""
+}
+
+// autoHostTaken refuses an app whose automatic subdomain is already in use:
+// another app's automatic subdomain (names like "a-b" in project "c" and
+// "a" in project "b-c" produce the same host) or a domain of another
+// project.
+func (s *Server) autoHostTaken(ctx context.Context, a *store.App) string {
+	base, _ := s.store.Setting(ctx, "wildcard_domain")
+	host := deploy.AutoHost(a, base)
+	if host == "" {
+		return ""
+	}
+	const msg = "the automatic subdomain %s is already used by another app; pick another name or turn the automatic subdomain off"
+	apps, err := s.store.Apps(ctx, 0)
+	if err != nil {
+		return ""
+	}
+	for i := range apps {
+		if apps[i].ID != a.ID && deploy.AutoHost(&apps[i], base) == host {
+			return fmt.Sprintf(msg, host)
+		}
+	}
+	routes, err := s.store.AllRoutes(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, rt := range routes {
+		if rt.Host != host || rt.AppID == a.ID {
+			continue
+		}
+		if o, err := s.store.App(ctx, rt.AppID); err != nil || o.ProjectID != a.ProjectID {
+			return fmt.Sprintf(msg, host)
 		}
 	}
 	return ""

@@ -30,11 +30,6 @@ var bcryptSlots = make(chan struct{}, 2)
 // "try again" instead of queueing without limit.
 var errBusy = errors.New("the server is busy checking other sign-ins, try again in a moment")
 
-func checkPassword(hash []byte, password string) bool {
-	ok, _ := checkPasswordWait(hash, password, time.Minute)
-	return ok
-}
-
 // checkPasswordWait is checkPassword that gives up with errBusy if no slot
 // frees up within wait.
 func checkPasswordWait(hash []byte, password string, wait time.Duration) (bool, error) {
@@ -57,14 +52,22 @@ var loginsInFlight = struct {
 	m map[string]bool
 }{m: map[string]bool{}}
 
+// startLogin claims key's slot, waiting a moment for an earlier sign-in
+// from the same address (a double click, a shared office address).
 func startLogin(key string) bool {
-	loginsInFlight.Lock()
-	defer loginsInFlight.Unlock()
-	if loginsInFlight.m[key] {
-		return false
+	for i := 0; ; i++ {
+		loginsInFlight.Lock()
+		if !loginsInFlight.m[key] {
+			loginsInFlight.m[key] = true
+			loginsInFlight.Unlock()
+			return true
+		}
+		loginsInFlight.Unlock()
+		if i >= 30 {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	loginsInFlight.m[key] = true
-	return true
 }
 
 func endLogin(key string) {
@@ -113,10 +116,16 @@ var sessionOnly = map[string]bool{
 	"DELETE /api/users/{id}":                  true,
 	"POST /api/users/{id}/reset":              true,
 	"POST /api/backups/destinations/{id}/key": true,
-	"POST /api/git/github/manifest":           true,
-	"POST /api/git/gitlab":                    true,
-	"PUT /api/git/providers/{id}":             true,
-	"DELETE /api/git/providers/{id}":          true,
+	// Backup destinations and panel backup schedules decide where the
+	// panel's database (every secret) is sent and with which passphrase.
+	"POST /api/backups/destinations":      true,
+	"PUT /api/backups/destinations/{id}":  true,
+	"POST /api/backups/destinations/test": true,
+	"POST /api/backups/panel/jobs":        true,
+	"POST /api/git/github/manifest":       true,
+	"POST /api/git/gitlab":                true,
+	"PUT /api/git/providers/{id}":         true,
+	"DELETE /api/git/providers/{id}":      true,
 }
 
 // tokenUser authenticates an API token for the REST API. Tokens made for

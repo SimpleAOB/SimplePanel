@@ -544,14 +544,126 @@ func (m *Manager) buildGit(ctx context.Context, app *store.App, depID int64, lb 
 	if err != nil && isRegistryPullError(err) {
 		// Base images are refreshed on every build for security updates.
 		// If the registry refuses (e.g. Docker Hub rate limits), fall back
-		// to the base images already on this server.
-		lb.Printf("Could not refresh base images (%v); retrying with the cached ones", err)
-		err = build(true)
+		// to the base images already on this server, but only when the
+		// Dockerfile names no image that only exists here: without a pull,
+		// Docker would also take other projects' builds or ID prefixes.
+		if why := m.cachedBasesUnsafe(ctx, filepath.Join(ctxDir, filepath.FromSlash(dockerfile))); why != "" {
+			lb.Printf("Could not refresh base images, and the cached ones can't be used (%s); try again later", why)
+		} else {
+			lb.Printf("Could not refresh base images (%v); retrying with the cached ones", err)
+			err = build(true)
+		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("build: %w", err)
 	}
 	return tag, nil
+}
+
+// cachedBasesUnsafe says why a build may not fall back to cached base
+// images ("" if it may): every FROM and COPY --from image must be named
+// literally, pass ValidImage (no simplepanel/ builds, no image IDs), and
+// carry no ONBUILD instructions (which could name other images). With
+// Docker's containerd image store, locally built images have digests too,
+// so "was it pulled" can't be told apart reliably.
+func (m *Manager) cachedBasesUnsafe(ctx context.Context, path string) string {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
+		return "the Dockerfile can't be read"
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "the Dockerfile can't be read"
+	}
+	refs, why := dockerfileImages(string(b))
+	if why != "" {
+		return why
+	}
+	for _, ref := range refs {
+		if err := ValidImage(ref); err != nil {
+			return ref + ": " + err.Error()
+		}
+		info, err := m.docker.ImageOrigin(ctx, ref)
+		if err != nil {
+			return ref + " isn't on this server"
+		}
+		if info.OnBuild {
+			return ref + " has ONBUILD instructions"
+		}
+	}
+	return ""
+}
+
+// dockerfileImages lists the images a Dockerfile builds from (FROM, and
+// COPY/ADD --from=<image>), leaving out scratch and its own stages. It
+// gives up (why != "") on anything it can't read for sure: variables in
+// image names, or a custom escape character.
+func dockerfileImages(df string) (refs []string, why string) {
+	stages := map[string]bool{}
+	// Join continued lines; comments and parser directives start with #.
+	var lines []string
+	cur := ""
+	for _, l := range strings.Split(strings.ReplaceAll(df, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(l)
+		if cur == "" && strings.HasPrefix(t, "#") {
+			if d := strings.ToLower(strings.ReplaceAll(t, " ", "")); strings.HasPrefix(d, "#escape=") {
+				return nil, "the Dockerfile sets an escape character"
+			}
+			continue
+		}
+		if strings.HasSuffix(t, "\\") {
+			cur += strings.TrimSuffix(t, "\\") + " "
+			continue
+		}
+		lines = append(lines, cur+t)
+		cur = ""
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	for _, l := range lines {
+		f := strings.Fields(l)
+		if len(f) == 0 {
+			continue
+		}
+		switch strings.ToUpper(f[0]) {
+		case "FROM":
+			args := f[1:]
+			for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+				args = args[1:]
+			}
+			if len(args) == 0 {
+				return nil, "a FROM line names no image"
+			}
+			img := args[0]
+			if strings.Contains(img, "$") {
+				return nil, "a FROM line uses a variable"
+			}
+			if !stages[strings.ToLower(img)] && !strings.EqualFold(img, "scratch") {
+				refs = append(refs, img)
+			}
+			if len(args) >= 3 && strings.EqualFold(args[1], "as") {
+				stages[strings.ToLower(args[2])] = true
+			}
+		case "COPY", "ADD":
+			for _, a := range f[1:] {
+				if !strings.HasPrefix(strings.ToLower(a), "--from=") {
+					continue
+				}
+				v := a[len("--from="):]
+				if strings.Contains(v, "$") {
+					return nil, "a COPY --from uses a variable"
+				}
+				if _, err := strconv.Atoi(v); err == nil || stages[strings.ToLower(v)] {
+					continue
+				}
+				refs = append(refs, v)
+			}
+		case "ONBUILD":
+			return nil, "the Dockerfile uses ONBUILD"
+		}
+	}
+	return refs, ""
 }
 
 // autoDetect handles a repository with no Dockerfile in automatic build
@@ -1088,8 +1200,8 @@ func (m *Manager) SyncProxy(ctx context.Context) error {
 	panelHost, _ := m.store.Setting(ctx, "panel_domain")
 	base, _ := m.store.Setting(ctx, "wildcard_domain")
 	var apps []store.App
-	// autoOwner maps each automatic subdomain to its app. The first app
-	// keeps a host that two apps' names produce ("a-b"+"c", "a"+"b-c").
+	// autoOwner maps each automatic subdomain to its app. Two apps' names
+	// can produce the same host ("a-b"+"c", "a"+"b-c").
 	autoOwner := map[string]*store.App{}
 	projectOf := map[int64]int64{}
 	if base != "" {
@@ -1099,7 +1211,9 @@ func (m *Manager) SyncProxy(ctx context.Context) error {
 		for i := range apps {
 			a := &apps[i]
 			projectOf[a.ID] = a.ProjectID
-			if h := AutoHost(a, base); h != "" && autoOwner[h] == nil {
+			// The oldest app (lowest ID) keeps a contested host, so a new
+			// app can't take over an existing site's automatic subdomain.
+			if h := AutoHost(a, base); h != "" && (autoOwner[h] == nil || a.ID < autoOwner[h].ID) {
 				autoOwner[h] = a
 			}
 		}

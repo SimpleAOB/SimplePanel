@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -54,7 +55,11 @@ func ParseMongoQuery(q string) (*MongoQuery, error) {
 	if mq.Method == "distinct" && len(mq.Args) == 0 {
 		return nil, errors.New("distinct needs a field name")
 	}
-	for _, a := range mq.Args {
+	// Projections take aggregation expressions too ($function runs there).
+	for _, a := range append(slices.Clone(mq.Args), mq.Sort, mq.Projection) {
+		if len(a) == 0 {
+			continue
+		}
 		var v any
 		if err := json.Unmarshal(a, &v); err != nil {
 			return nil, fmt.Errorf("couldn't read the query: %v", err)

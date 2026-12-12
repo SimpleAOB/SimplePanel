@@ -303,6 +303,24 @@ func (c *Client) ImageID(ctx context.Context, ref string) (string, error) {
 	return img.ID, nil
 }
 
+// ImageOrigin is where a local image came from, as far as builds care.
+type ImageOrigin struct {
+	OnBuild bool // it carries ONBUILD instructions
+}
+
+// ImageOrigin inspects a local image.
+func (c *Client) ImageOrigin(ctx context.Context, ref string) (ImageOrigin, error) {
+	var img struct {
+		Config struct {
+			OnBuild []string
+		}
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil, nil, &img); err != nil {
+		return ImageOrigin{}, err
+	}
+	return ImageOrigin{OnBuild: len(img.Config.OnBuild) > 0}, nil
+}
+
 // BuildOptions configures an image build.
 type BuildOptions struct {
 	Tag        string
