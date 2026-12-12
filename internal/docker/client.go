@@ -719,10 +719,64 @@ func (c *Client) ServiceTasks(ctx context.Context, service string) ([]Task, erro
 	return tasks, err
 }
 
-// ServiceLogs returns the last `tail` lines of a service's logs, demultiplexed.
-// A non-zero since (Unix seconds) only returns lines logged after it.
+// ServiceLogs returns the last `tail` lines of each of a service's running
+// containers, demultiplexed and merged in time order. When none is running
+// (a crash loop, a stopped service) it returns the newest one's. A non-zero
+// since (Unix seconds) only returns lines logged after it.
+//
+// It reads each task's logs rather than Docker's /services/{id}/logs: once
+// a service has stopped tasks in its history, that call often doesn't end
+// until it times out, so logs took the full timeout to load.
 func (c *Client) ServiceLogs(ctx context.Context, service string, tail int, since int64) (string, error) {
-	return c.logs(ctx, "/services/"+url.PathEscape(service)+"/logs", tail, since, 8<<20)
+	tasks, err := c.ServiceTasks(ctx, service)
+	if err != nil {
+		return "", err
+	}
+	if len(tasks) == 0 {
+		// A missing service lists no tasks rather than failing.
+		if _, err := c.ServiceInspect(ctx, service); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	var pick []Task
+	newest := tasks[0]
+	for _, t := range tasks {
+		if t.CreatedAt.After(newest.CreatedAt) {
+			newest = t
+		}
+		if t.DesiredState == "running" && taskLive(t.Status.State) {
+			pick = append(pick, t)
+		}
+	}
+	if len(pick) == 0 {
+		pick = []Task{newest}
+	}
+	var b strings.Builder
+	var firstErr error
+	for _, t := range pick {
+		out, err := c.logs(ctx, "/tasks/"+url.PathEscape(t.ID)+"/logs", tail, since, 8<<20)
+		if err != nil && !errors.Is(err, ErrNotFound) && firstErr == nil {
+			firstErr = err
+		}
+		b.WriteString(out)
+		if out != "" && !strings.HasSuffix(out, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	if len(pick) == 1 {
+		return b.String(), firstErr
+	}
+	return sortByTimestamp(b.String()), firstErr
+}
+
+// taskLive reports whether a task's container may be running or about to.
+func taskLive(state string) bool {
+	switch state {
+	case "complete", "failed", "shutdown", "rejected", "orphaned", "remove":
+		return false
+	}
+	return true
 }
 
 // TaskLogs returns the logs of one Swarm task (one container start). A tail
@@ -758,7 +812,8 @@ func (c *Client) logs(ctx context.Context, path string, tail int, since int64, l
 	if errors.Is(err, io.EOF) {
 		err = nil
 	}
-	return sortByTimestamp(buf.String()), err
+	// One container's log is already in order; ServiceLogs sorts merged ones.
+	return buf.String(), err
 }
 
 // sortByTimestamp orders log lines from several tasks chronologically. Each

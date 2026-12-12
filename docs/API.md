@@ -39,7 +39,7 @@ Errors come back as `{"error": "message"}` with a 4xx or 5xx status.
 | Deploy | `POST /api/apps/{id}/deploy` (returns the deployment) |
 | Deployment status and build log | `GET /api/deployments/{id}` |
 | Deployment history | `GET /api/apps/{id}/deployments` |
-| Logs | `GET /api/apps/{id}/logs?tail=300&since=UNIX&run=N` (add `download=1` for a `.log` file) |
+| Logs | `GET /api/apps/{id}/logs?tail=300&since=UNIX&run=N` (add `download=1` for a `.log` file). Returns one page, newest lines first: `{"logs","count","older","newest"}`. Pass `before=<older>` for the page before, or `after=<newest>` for lines logged since. Filter on the server with `q=text` (`regex=1` for RE2, `case=1` to match case), `level=error`, `warn` or `no-debug`, and `until=UNIX`. A running container's log can be searched back 20,000 lines (`"partial":true` when older lines weren't reached); a stopped launch's saved log can be searched whole |
 | Launches (each container start) | `GET /api/apps/{id}/runs` |
 | Restart, stop, start | `POST /api/apps/{id}/restart` (`/stop`, `/start`) |
 | Pull request previews | `GET /api/apps/{id}/previews` |
@@ -102,6 +102,7 @@ sp deploy shop/api --tag 1.4.2 --wait    # image apps: deploy another tag
 sp logs shop/web -f
 sp launches shop/web                     # past container starts
 sp logs shop/web --launch 12 --since 1h   # one launch's output
+sp logs shop/web --grep timeout --level error   # search the whole log
 sp env set shop/web LOG_LEVEL=debug --deploy
 sp cron run shop/worker "Nightly report" --wait
 sp previews shop/web
