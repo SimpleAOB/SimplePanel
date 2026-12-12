@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/SimpleAOB/SimplePanel/internal/docker"
+	"github.com/SimpleAOB/SimplePanel/internal/logq"
 	"github.com/SimpleAOB/SimplePanel/internal/store"
 )
 
@@ -193,4 +194,27 @@ func (m *Manager) syncAllRuns(ctx context.Context) {
 			m.log.Debug("runs: sync", "service", apps[i].ServiceName(), "err", err)
 		}
 	}
+}
+
+// LogsPage returns one page of the app's live logs (all running containers).
+func (m *Manager) LogsPage(ctx context.Context, app *store.App, q logq.Query) (logq.Page, error) {
+	return logq.Read(ctx, func(ctx context.Context, tail int, since int64) (string, error) {
+		return m.docker.ServiceLogs(ctx, app.ServiceName(), tail, since)
+	}, q)
+}
+
+// RunLogsPage returns one page of a launch's logs: read from Docker while
+// it runs, from the database once it has stopped.
+func (m *Manager) RunLogsPage(ctx context.Context, r *store.AppRun, q logq.Query) (logq.Page, error) {
+	if r.Archived {
+		return logq.Filter(r.Log, q, false), nil
+	}
+	p, err := logq.Read(ctx, func(ctx context.Context, tail int, since int64) (string, error) {
+		log, err := m.docker.TaskLogs(ctx, r.TaskID, tail, since, 8<<20)
+		if errors.Is(err, docker.ErrNotFound) {
+			return "", nil
+		}
+		return log, err
+	}, q)
+	return p, err
 }

@@ -46,8 +46,11 @@ Usage: sp <command> [arguments]
                                   exits non-zero if the deploy fails
   deployments SERVICE             list recent deployments
   logs SERVICE [--tail N] [-f] [--since 1h] [--launch N]
+       [--grep TEXT [--regex]] [--level error|warn] [--before CURSOR]
                                   show (or follow) container logs; --launch
-                                  shows one container start, even a past one
+                                  shows one container start, even a past one;
+                                  --grep and --level search the whole log on
+                                  the server; --before pages back
   launches SERVICE                list recent container starts (launches)
   restart | stop | start SERVICE
 
@@ -599,58 +602,71 @@ func run(args []string) error {
 		fs.BoolVar(follow, "follow", false, "")
 		sinceFlag := fs.Duration("since", 0, "")
 		launch := fs.Int("launch", 0, "")
+		grep := fs.String("grep", "", "")
+		regex := fs.Bool("regex", false, "")
+		level := fs.String("level", "", "")
+		before := fs.String("before", "", "")
 		pos, err := flags(fs, args)
 		if err != nil {
 			return err
 		}
-		if err := need(pos, 1, "logs SERVICE [--tail N] [-f] [--since 1h] [--launch N]"); err != nil {
+		usage := "logs SERVICE [--tail N] [-f] [--since 1h] [--launch N] [--grep TEXT [--regex]] [--level error|warn] [--before CURSOR]"
+		if err := need(pos, 1, usage); err != nil {
 			return err
 		}
 		d, err := c.service(pos[0])
 		if err != nil {
 			return err
 		}
-		query := fmt.Sprintf("/apps/%d/logs?tail=%d", d.App.ID, *tail)
+		q := url.Values{"tail": {strconv.Itoa(*tail)}}
 		if *sinceFlag > 0 {
-			query += fmt.Sprintf("&since=%d", time.Now().Add(-*sinceFlag).Unix())
+			q.Set("since", strconv.FormatInt(time.Now().Add(-*sinceFlag).Unix(), 10))
 		}
 		if *launch > 0 {
-			query += fmt.Sprintf("&run=%d", *launch)
+			q.Set("run", strconv.Itoa(*launch))
 		}
-		last := ""
-		for {
-			var out struct {
-				Logs string `json:"logs"`
+		if *grep != "" {
+			q.Set("q", *grep)
+			if *regex {
+				q.Set("regex", "1")
 			}
-			if err := c.do("GET", query, nil, &out); err != nil {
+		}
+		if *level != "" {
+			q.Set("level", *level)
+		}
+		if *before != "" {
+			q.Set("before", *before)
+		}
+		type logPage struct {
+			Logs   string `json:"logs"`
+			Older  string `json:"older"`
+			Newest string `json:"newest"`
+		}
+		var out logPage
+		if err := c.do("GET", fmt.Sprintf("/apps/%d/logs?%s", d.App.ID, q.Encode()), nil, &out); err != nil {
+			return err
+		}
+		fmt.Print(out.Logs)
+		if !*follow {
+			if out.Older != "" {
+				fmt.Fprintf(os.Stderr, "# older lines: sp logs %s --before %s (with the same filters)\n", pos[0], out.Older)
+			}
+			return nil
+		}
+		q.Del("before")
+		for newest := out.Newest; ; {
+			time.Sleep(2 * time.Second)
+			if newest != "" {
+				q.Set("after", newest)
+			}
+			var next logPage
+			if err := c.do("GET", fmt.Sprintf("/apps/%d/logs?%s", d.App.ID, q.Encode()), nil, &next); err != nil {
 				return err
 			}
-			lines := strings.Split(strings.TrimRight(out.Logs, "\n"), "\n")
-			start := 0
-			if last != "" {
-				start = len(lines)
-				for i := len(lines) - 1; i >= 0; i-- {
-					if lines[i] == last {
-						start = i + 1
-						break
-					}
-				}
-				if start == len(lines) && lines[len(lines)-1] != last {
-					start = 0 // lost our place; print everything
-				}
+			fmt.Print(next.Logs)
+			if next.Newest != "" {
+				newest = next.Newest
 			}
-			for _, l := range lines[start:] {
-				if l != "" {
-					fmt.Println(l)
-				}
-			}
-			if n := len(lines); n > 0 && lines[n-1] != "" {
-				last = lines[n-1]
-			}
-			if !*follow {
-				return nil
-			}
-			time.Sleep(2 * time.Second)
 		}
 
 	case "restart", "stop", "start":
