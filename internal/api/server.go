@@ -22,6 +22,7 @@ import (
 	"github.com/SimpleAOB/SimplePanel/internal/deploy"
 	"github.com/SimpleAOB/SimplePanel/internal/docker"
 	"github.com/SimpleAOB/SimplePanel/internal/gitprovider"
+	"github.com/SimpleAOB/SimplePanel/internal/logship"
 	"github.com/SimpleAOB/SimplePanel/internal/monitor"
 	"github.com/SimpleAOB/SimplePanel/internal/notify"
 	"github.com/SimpleAOB/SimplePanel/internal/store"
@@ -58,6 +59,8 @@ type Server struct {
 	loginFails   *limiter // failed sign-ins per IP
 	hookLimit    *limiter
 	mcpAuthLimit *limiter // failed MCP token attempts per IP
+
+	ships *logship.Shipper
 
 	registry   *docker.RegistryClient
 	imageLimit *limiter // image lookups per user
@@ -235,6 +238,15 @@ func (s *Server) Handler() http.Handler {
 	a("POST /api/registries/test", s.testRegistry)
 	a("PUT /api/registries/{id}", s.saveRegistry)
 	a("DELETE /api/registries/{id}", s.deleteRegistry)
+
+	// Log shipping destinations.
+	a("GET /api/log-destinations", s.listLogDests)
+	a("POST /api/log-destinations", s.saveLogDest)
+	a("POST /api/log-destinations/test", s.testLogDest)
+	a("PUT /api/log-destinations/{id}", s.saveLogDest)
+	a("DELETE /api/log-destinations/{id}", s.deleteLogDest)
+	a("GET /api/apps/{id}/log-shipping", s.appLogShipping)
+	a("PUT /api/apps/{id}/log-shipping", s.setAppLogShipping)
 
 	// Database Query tab (read-only).
 	a("GET /api/apps/{id}/query", s.queryInfo)

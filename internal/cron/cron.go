@@ -37,8 +37,11 @@ type Service struct {
 	deploy *deploy.Manager
 	docker *docker.Client
 	notify *notify.Notifier
-	log    *slog.Logger
-	clock  func() time.Time
+
+	// OnFinish, if set, is called with a run's output when it finishes.
+	OnFinish func(app *store.App, job *store.CronJob, output string)
+	log      *slog.Logger
+	clock    func() time.Time
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -255,6 +258,9 @@ func (s *Service) exec(jobID, runID int64) {
 	}
 	if err := s.store.FinishCronRun(bg, runID, status, exit, text); err != nil {
 		s.log.Error("saving cron run", "job", job.Name, "err", err)
+	}
+	if s.OnFinish != nil {
+		s.OnFinish(app, job, text)
 	}
 	if status == "failed" && s.notify != nil {
 		reason := "exit code " + strconv.Itoa(code)
