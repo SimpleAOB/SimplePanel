@@ -875,7 +875,7 @@
   @media (max-width: 1100px) {
     .panel {
       position: fixed;
-      inset: 0 0 0 auto;
+      inset: var(--sp-strip-height, 0px) 0 0 auto;
       width: min(var(--sp-panel-width), 100vw);
       z-index: 25;
       box-shadow: var(--sp-shadow);

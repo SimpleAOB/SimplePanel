@@ -4,6 +4,7 @@
   import { api } from '../lib/api.js';
   import { roleLabels } from '../lib/state.svelte.js';
   import Logo from './Logo.svelte';
+  import { brand } from '../lib/branding.svelte.js';
 
   let { token, ondone } = $props();
   let info = $state(null);
@@ -42,7 +43,10 @@
 
 <div class="wrap">
   <form class="card box" onsubmit={submit}>
-    <div class="brand"><Logo size={40} /><h1>SimplePanel</h1></div>
+    <div class="brand">
+      <Logo size={40} />
+      {#if brand.name}<div class="named"><h1>{brand.name}</h1><small class="faint">SimplePanel</small></div>{:else}<h1>SimplePanel</h1>{/if}
+    </div>
     {#if loadErr}
       <p class="error">{loadErr}</p>
       <a href="#/">Go to sign in</a>
@@ -94,5 +98,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-space-3);
+  }
+  .named {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 </style>

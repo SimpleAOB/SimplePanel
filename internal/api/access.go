@@ -113,6 +113,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // log. Reads, sign-ins and the activity log itself are left out.
 var activityActions = map[string]string{
 	"PUT /api/settings":                       "change server settings",
+	"PUT /api/branding":                       "change server name or banner",
 	"POST /api/log-destinations":              "add log destination",
 	"PUT /api/log-destinations/{id}":          "change log destination",
 	"DELETE /api/log-destinations/{id}":       "remove log destination",

@@ -193,7 +193,11 @@ func (s *Server) getSetup(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]bool{"needsSetup": n == 0, "needsCode": n == 0 && setupCode() != ""})
+	out := map[string]any{"needsSetup": n == 0, "needsCode": n == 0 && setupCode() != ""}
+	if b := s.publicBranding(r.Context()); b != nil {
+		out["branding"] = b
+	}
+	writeJSON(w, 200, out)
 }
 
 type credentials struct {

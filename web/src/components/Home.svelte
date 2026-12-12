@@ -5,6 +5,7 @@
   import Topbar from './Topbar.svelte';
   import ImportDialog from './ImportDialog.svelte';
   import Metrics from './Metrics.svelte';
+  import { brand } from '../lib/branding.svelte.js';
   import { isAdmin } from '../lib/state.svelte.js';
 
   let importing = $state(false);
@@ -114,7 +115,7 @@
 <div class="page">
   {#if ui.flash}<p class="notice flash">{ui.flash} <button class="btn ghost small" onclick={() => (ui.flash = '')}>Dismiss</button></p>{/if}
   <section class="hero">
-    <h1>Welcome to SimplePanel</h1>
+    <h1>{brand.name ? brand.name : 'Welcome to SimplePanel'}</h1>
     <p class="muted">Deploy apps from a Git repository or a Docker image, with domains and automatic HTTPS.</p>
   </section>
   {#if sys?.dockerError}<p class="error">SimplePanel can't reach Docker: {sys.dockerError}</p>{/if}

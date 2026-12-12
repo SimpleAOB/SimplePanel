@@ -141,7 +141,8 @@
     }
     .nav {
       position: fixed;
-      inset: 0 auto 0 0;
+      inset: var(--sp-strip-height, 0px) auto 0 0;
+      height: auto;
       z-index: 20;
       transform: translateX(-100%);
       transition: transform var(--sp-transition);
@@ -153,7 +154,7 @@
     .scrim {
       display: block;
       position: fixed;
-      inset: 0;
+      inset: var(--sp-strip-height, 0px) 0 0 0;
       z-index: 15;
       border: 0;
       background: var(--sp-overlay);

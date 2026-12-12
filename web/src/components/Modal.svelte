@@ -21,7 +21,8 @@
 <style>
   .backdrop {
     position: fixed;
-    inset: 0;
+    /* Below the server strip, so "production" stays in view in dialogs. */
+    inset: var(--sp-strip-height, 0px) 0 0 0;
     z-index: 50;
     display: grid;
     place-items: center;

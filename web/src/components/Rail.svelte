@@ -2,6 +2,7 @@
   import { api } from '../lib/api.js';
   import { ui, data, go, initials, loadProjects, toggleTheme, isAdmin } from '../lib/state.svelte.js';
   import Logo from './Logo.svelte';
+  import { brand } from '../lib/branding.svelte.js';
   import Icon from './Icon.svelte';
 
   let adding = $state(false);
@@ -26,7 +27,7 @@
 </script>
 
 <nav class="rail" aria-label="Projects">
-  <button class="item" class:active={ui.route.view === 'home'} title="Overview" onclick={() => go('/')}>
+  <button class="item" class:active={ui.route.view === 'home'} title={brand.name ? `${brand.name}: overview` : 'Overview'} onclick={() => go('/')}>
     <span class="pill"></span>
     <span class="icon logo"><Logo size={48} /></span>
   </button>
