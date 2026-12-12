@@ -208,6 +208,26 @@ func TestAPITokens(t *testing.T) {
 	if a, _ := v.st.App(t.Context(), 1); a.Env != "A=3\n" && a.Env != "A=3" {
 		t.Errorf("env = %q", a.Env)
 	}
+	// Tokens never read secrets: names only, no webhook URL, no export
+	// with values. Sending the names back unchanged keeps the values.
+	if code, b := bearer(t, "GET", u+"/apps/1", api, ""); code != 200 || strings.Contains(b, "A=3") || !strings.Contains(b, `A=\n`) || strings.Contains(b, "webhookPath") {
+		t.Errorf("app with token: %d %s", code, b)
+	}
+	if code, b := bearer(t, "GET", u+"/projects/1/apps", api, ""); code != 200 || strings.Contains(b, "A=3") {
+		t.Errorf("app list with token: %d %s", code, b)
+	}
+	if code, _ := bearer(t, "GET", u+"/apps/1/export?env=1", api, ""); code != 403 {
+		t.Errorf("export with values: %d, want 403", code)
+	}
+	if code, b := bearer(t, "PUT", u+"/apps/1", api, `{"source":"image","image":"nginx:1.27","env":"A=\n"}`); code != 200 || strings.Contains(b, "A=3") {
+		t.Errorf("update with names only: %d %s", code, b)
+	}
+	if a, _ := v.st.App(t.Context(), 1); !strings.HasPrefix(a.Env, "A=3") {
+		t.Errorf("names-only update changed env to %q", a.Env)
+	}
+	if code, b := bearer(t, "POST", u+"/projects/1/databases", api, `{"name":"db","engine":"postgres"}`); code == 201 && strings.Contains(b, "POSTGRES_PASSWORD=") && !strings.Contains(b, `POSTGRES_PASSWORD=\n`) {
+		t.Errorf("new database password returned to a token: %s", b)
+	}
 	// Manage scope can't delete; nothing can make tokens or invite users.
 	if code, _ := bearer(t, "DELETE", u+"/apps/1", api, ""); code != 403 {
 		t.Errorf("delete with manage token: %d", code)
@@ -309,8 +329,13 @@ func TestGitHubAppFlow(t *testing.T) {
 	if code, b := call(t, v.c, "PUT", u+"/apps/1", `{"source":"git","gitUrl":"https://github.example/acme/web.git","autoDeploy":false,"previews":true}`, true); code != 200 {
 		t.Fatalf("update: %d %s", code, b)
 	}
-	if code, b := v.hook(t, "push", push, "whsec"); code != 200 || !strings.Contains(b, "automatic deploys are off") {
+	// A new push (the same body again would be ignored as a replay).
+	push2 := strings.Replace(push, "0123456789abcdef", "fedcba9876543210", 1)
+	if code, b := v.hook(t, "push", push2, "whsec"); code != 200 || !strings.Contains(b, "automatic deploys are off") {
 		t.Fatalf("push with auto deploy off: %d %s", code, b)
+	}
+	if code, b := v.hook(t, "push", push2, "whsec"); code != 200 || !strings.Contains(b, "already received") {
+		t.Fatalf("replayed delivery: %d %s", code, b)
 	}
 	a, _ := v.st.App(t.Context(), 1)
 	if a.GitProviderID != 1 || a.GitRepo != "acme/web" {

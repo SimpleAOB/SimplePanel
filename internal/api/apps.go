@@ -255,7 +255,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, u *store.User)
 		Status deploy.Status `json:"status"`
 	}
 	out := make([]row, len(apps))
-	secrets := s.level(r.Context(), u, id) >= store.LevelDeploy
+	secrets := s.seesSecrets(r.Context(), u, id)
 	ptrs := make([]*store.App, len(apps))
 	for i := range apps {
 		ptrs[i] = &apps[i]
@@ -314,6 +314,21 @@ type appInput struct {
 	RegistryID *int64 `json:"registryId"`
 }
 
+// gitHost is the lowercased host of a Git URL ("" if it has none).
+func gitHost(raw string) string {
+	if deploy.IsSSHURL(raw) {
+		if h, _, err := deploy.ParseSSHURL(raw); err == nil {
+			return strings.ToLower(h)
+		}
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
 // apply validates in and copies it onto a.
 func (in *appInput) apply(a *store.App) error {
 	if a.IsDatabase() && in.Source != "image" {
@@ -342,6 +357,11 @@ func (in *appInput) apply(a *store.App) error {
 		df, err := deploy.CleanRelPath(strings.TrimSpace(in.Dockerfile))
 		if err != nil {
 			return fmt.Errorf("dockerfile: %w", err)
+		}
+		if a.GitToken != "" && gitHost(a.GitURL) != gitHost(in.GitURL) && strings.TrimSpace(in.GitToken) == "" {
+			// A saved access token only ever goes to the host it was
+			// entered for: a new host needs the token entered again.
+			a.GitToken = ""
 		}
 		a.GitURL, a.GitBranch, a.BuildPath, a.Dockerfile = in.GitURL, strings.TrimSpace(in.GitBranch), bp, df
 		bt := strings.TrimSpace(in.BuildType)
@@ -472,6 +492,32 @@ func (in *appInput) apply(a *store.App) error {
 	return nil
 }
 
+// portsTaken checks ports a newly publishes (those not in old) against the
+// rest of the server, as public database access does: another app's or
+// public database's port, or a program listening on the host. The
+// routing mesh would otherwise take that traffic over silently.
+func (s *Server) portsTaken(ctx context.Context, u *store.User, a *store.App, old []store.Port) string {
+	for _, p := range a.Ports {
+		if slices.ContainsFunc(old, func(o store.Port) bool { return o.Published == p.Published }) {
+			continue
+		}
+		who, err := s.deploy.PortUser(ctx, int(p.Published), a)
+		if err != nil {
+			// Saved apps were checked already; Docker being unreachable
+			// shouldn't block saving settings.
+			s.log.Warn("checking published port", "port", p.Published, "err", err)
+			continue
+		}
+		if who != "" {
+			if !u.IsAdmin() {
+				who = fmt.Sprintf("port %d is already in use on this server", p.Published)
+			}
+			return who
+		}
+	}
+	return ""
+}
+
 func (s *Server) createApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 	pid, ok := pathID(r)
 	if !ok {
@@ -498,6 +544,14 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, u *store.User
 	a := &store.App{ProjectID: p.ID, ProjectName: p.Name, Name: in.Name}
 	if err := in.apply(a); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if msg := s.portsTaken(r.Context(), u, a, nil); msg != "" {
+		writeErr(w, 409, msg)
+		return
+	}
+	if msg := s.autoHostTaken(r.Context(), a); msg != "" {
+		writeErr(w, 409, msg)
 		return
 	}
 	if in.GitProviderID != nil && *in.GitProviderID != 0 {
@@ -531,7 +585,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, u *store.User
 	if a.AutoDomain {
 		_ = s.deploy.SyncProxy(r.Context())
 	}
-	writeJSON(w, 201, a)
+	s.writeApp(w, r, u, 201, a)
 }
 
 func (s *Server) listEngines(w http.ResponseWriter, r *http.Request, _ *store.User) {
@@ -622,6 +676,9 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request, u *store
 		s.storeErr(w, err)
 		return
 	}
+	if !s.seesSecrets(r.Context(), u, a.ProjectID) {
+		redactApp(a) // the generated password is in the environment
+	}
 	writeJSON(w, 201, map[string]any{"app": a, "deployment": d, "warnings": warn})
 }
 
@@ -646,6 +703,22 @@ func (s *Server) loadAppID(w http.ResponseWriter, r *http.Request, u *store.User
 		return nil, false
 	}
 	return a, true
+}
+
+// seesSecrets reports whether u may see secret values on a project:
+// environment variable values, database passwords and deploy webhook URLs.
+// That takes Deploy access, and API tokens never see them, at any scope
+// (the owner's rule for the MCP and the REST API alike).
+func (s *Server) seesSecrets(ctx context.Context, u *store.User, projectID int64) bool {
+	return u != nil && u.Token == nil && s.level(ctx, u, projectID) >= store.LevelDeploy
+}
+
+// writeApp answers with an app, without secret values if u may not see them.
+func (s *Server) writeApp(w http.ResponseWriter, r *http.Request, u *store.User, code int, a *store.App) {
+	if !s.seesSecrets(r.Context(), u, a.ProjectID) {
+		redactApp(a)
+	}
+	writeJSON(w, code, a)
 }
 
 // redactApp removes values only users who can deploy may see: environment
@@ -673,6 +746,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 		return
 	}
 	lvl := s.level(r.Context(), u, a.ProjectID)
+	secrets := s.seesSecrets(r.Context(), u, a.ProjectID)
 	domains, err := s.store.Domains(r.Context(), a.ID)
 	if err != nil {
 		s.storeErr(w, err)
@@ -700,7 +774,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 		}
 		out["lastDeployment"] = last
 	}
-	if lvl >= store.LevelDeploy {
+	if secrets {
 		out["webhookPath"] = "/api/hooks/deploy/" + a.WebhookToken
 	}
 	if a.RegistryID != 0 {
@@ -728,7 +802,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 	}
 	if a.IsDatabase() {
 		info := deploy.DatabaseInfo(a)
-		if lvl < store.LevelDeploy && info != nil {
+		if !secrets && info != nil {
 			info.URL = info.URLTemplate(info.Host)
 			info.Password, info.RootPassword = "", ""
 		}
@@ -740,7 +814,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 			out["aiAccessSupported"] = e.AIAccess
 		}
 	}
-	if lvl < store.LevelDeploy {
+	if !secrets {
 		redactApp(a)
 	}
 	writeJSON(w, 200, out)
@@ -764,9 +838,30 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, u *store.User
 	if !readJSON(w, r, &in) {
 		return
 	}
+	oldPorts, hadAuto := slices.Clone(a.Ports), a.AutoDomain
+	if !s.seesSecrets(r.Context(), u, a.ProjectID) {
+		// Clients that can't see values get names only ("KEY="); sending
+		// that back unchanged keeps the values instead of clearing them.
+		if in.Env == keysOnly(a.Env) {
+			in.Env = a.Env
+		}
+		if in.PreviewEnv != nil && *in.PreviewEnv == keysOnly(a.PreviewEnv) {
+			in.PreviewEnv = &a.PreviewEnv
+		}
+	}
 	if err := in.apply(a); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if msg := s.portsTaken(r.Context(), u, a, oldPorts); msg != "" {
+		writeErr(w, 409, msg)
+		return
+	}
+	if !hadAuto {
+		if msg := s.autoHostTaken(r.Context(), a); msg != "" {
+			writeErr(w, 409, msg)
+			return
+		}
 	}
 	if in.GitProviderID != nil && a.Source == "git" {
 		if err := s.linkRepo(r, a, *in.GitProviderID, deref(in.GitRepo)); err != nil {
@@ -802,7 +897,7 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, u *store.User
 			s.log.Error("proxy sync", "err", err)
 		}
 	}
-	writeJSON(w, 200, a)
+	s.writeApp(w, r, u, 200, a)
 }
 
 func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -1147,9 +1242,13 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, u *store.U
 		writeErr(w, 409, "that is the wildcard domain for automatic subdomains; use a subdomain of it")
 		return
 	}
+	if msg := s.hostElsewhere(r.Context(), u, a, d.Host); msg != "" {
+		writeErr(w, 409, msg)
+		return
+	}
 	if err := s.store.CreateDomain(r.Context(), &d); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, 409, s.domainOwner(r.Context(), d.Host, d.Path, a.ID))
+			writeErr(w, 409, s.domainOwner(r.Context(), u, d.Host, d.Path, a.ID))
 			return
 		}
 		s.storeErr(w, err)
@@ -1161,8 +1260,81 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, u *store.U
 	writeJSON(w, 201, d)
 }
 
-// domainOwner explains which app already uses a domain (host and path).
-func (s *Server) domainOwner(ctx context.Context, host, path string, appID int64) string {
+// hostElsewhere refuses a host that belongs to another project: one that an
+// app outside a's project already routes (any path), or another project's
+// automatic subdomain. Otherwise a user of one project could take over
+// pages (and cookies) of a site in a project they can't even see. Admins
+// can share a host between projects on purpose.
+func (s *Server) hostElsewhere(ctx context.Context, u *store.User, a *store.App, host string) string {
+	if u != nil && u.IsAdmin() {
+		return ""
+	}
+	const msg = "%s is used by another project. Ask an admin if this app should share it"
+	routes, err := s.store.AllRoutes(ctx)
+	if err != nil {
+		return "couldn't check who uses " + host
+	}
+	for _, rt := range routes {
+		if rt.Host != host || rt.AppID == a.ID {
+			continue
+		}
+		o, err := s.store.App(ctx, rt.AppID)
+		if err != nil || o.ProjectID != a.ProjectID {
+			return fmt.Sprintf(msg, host)
+		}
+	}
+	if base, _ := s.store.Setting(ctx, "wildcard_domain"); base != "" && strings.HasSuffix(host, "."+base) {
+		apps, err := s.store.Apps(ctx, 0)
+		if err != nil {
+			return "couldn't check who uses " + host
+		}
+		for i := range apps {
+			if apps[i].ProjectID != a.ProjectID && deploy.AutoHost(&apps[i], base) == host {
+				return fmt.Sprintf(msg, host)
+			}
+		}
+	}
+	return ""
+}
+
+// autoHostTaken refuses an app whose automatic subdomain is already in use:
+// another app's automatic subdomain (names like "a-b" in project "c" and
+// "a" in project "b-c" produce the same host) or a domain of another
+// project.
+func (s *Server) autoHostTaken(ctx context.Context, a *store.App) string {
+	base, _ := s.store.Setting(ctx, "wildcard_domain")
+	host := deploy.AutoHost(a, base)
+	if host == "" {
+		return ""
+	}
+	const msg = "the automatic subdomain %s is already used by another app; pick another name or turn the automatic subdomain off"
+	apps, err := s.store.Apps(ctx, 0)
+	if err != nil {
+		return ""
+	}
+	for i := range apps {
+		if apps[i].ID != a.ID && deploy.AutoHost(&apps[i], base) == host {
+			return fmt.Sprintf(msg, host)
+		}
+	}
+	routes, err := s.store.AllRoutes(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, rt := range routes {
+		if rt.Host != host || rt.AppID == a.ID {
+			continue
+		}
+		if o, err := s.store.App(ctx, rt.AppID); err != nil || o.ProjectID != a.ProjectID {
+			return fmt.Sprintf(msg, host)
+		}
+	}
+	return ""
+}
+
+// domainOwner explains which app already uses a domain (host and path),
+// naming it only when u can see its project.
+func (s *Server) domainOwner(ctx context.Context, u *store.User, host, path string, appID int64) string {
 	label := host + path
 	routes, err := s.store.AllRoutes(ctx)
 	if err == nil {
@@ -1173,7 +1345,7 @@ func (s *Server) domainOwner(ctx context.Context, host, path string, appID int64
 			if rt.AppID == appID {
 				return "this app already has " + label
 			}
-			if a, err := s.store.App(ctx, rt.AppID); err == nil {
+			if a, err := s.store.App(ctx, rt.AppID); err == nil && s.level(ctx, u, a.ProjectID) >= store.LevelView {
 				if path == "" {
 					return fmt.Sprintf("the app %s in project %s already uses %s. Remove it there first, or add a path like %s/api to send only part of the site here", a.Name, a.ProjectName, label, host)
 				}
@@ -1286,7 +1458,7 @@ var tagRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 // branch deploy, other branches are ignored, and pull request events manage
 // previews when the app has them turned on.
 func (s *Server) webhookDeploy(w http.ResponseWriter, r *http.Request) {
-	if !s.hookLimit.Allow(clientIP(r)) {
+	if !s.hookLimit.Allow(rateIP(r)) {
 		writeErr(w, 429, "rate limited")
 		return
 	}

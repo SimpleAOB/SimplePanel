@@ -79,6 +79,9 @@ type exportDomain struct {
 	HTTPS     bool   `json:"https"`
 }
 
+// envExportSessionOnly refuses exports with variable values to API tokens.
+const envExportSessionOnly = "exports with environment variable values can only be made from the panel itself, not with an API token"
+
 func (s *Server) exportService(r *http.Request, a *store.App, withEnv bool) (exportService, error) {
 	es := exportService{Name: a.Name, Type: orApp(a.Kind), Image: a.Image,
 		CPULimit: a.CPULimit, MemoryMB: a.MemoryMB, Command: a.Command, Ports: a.Ports, HTTPPort: a.HTTPPort}
@@ -88,7 +91,7 @@ func (s *Server) exportService(r *http.Request, a *store.App, withEnv bool) (exp
 	}
 	if a.IsDatabase() {
 		e := deploy.EngineByKey(a.Kind)
-		if e != nil {
+		if e != nil && withEnv { // like apps' variables, only with env
 			if extra := strings.TrimSpace(e.StripCredentials(a.Env)); extra != "" {
 				es.Env = &extra
 			}
@@ -159,6 +162,10 @@ func (s *Server) exportProjectHandler(w http.ResponseWriter, r *http.Request, u 
 		return
 	}
 	withEnv := r.URL.Query().Get("env") == "1"
+	if withEnv && u.Token != nil {
+		writeErr(w, 403, envExportSessionOnly)
+		return
+	}
 	if withEnv && !s.allow(w, r, u, id, store.LevelDeploy) {
 		return
 	}
@@ -176,6 +183,10 @@ func (s *Server) exportProjectHandler(w http.ResponseWriter, r *http.Request, u 
 
 func (s *Server) exportAppHandler(w http.ResponseWriter, r *http.Request, u *store.User) {
 	withEnv := r.URL.Query().Get("env") == "1"
+	if withEnv && u.Token != nil {
+		writeErr(w, 403, envExportSessionOnly)
+		return
+	}
 	need := store.LevelView
 	if withEnv {
 		need = store.LevelDeploy
@@ -433,6 +444,12 @@ func (s *Server) importHandler(w http.ResponseWriter, r *http.Request, u *store.
 	}
 
 	// 2. Create.
+	for _, ps := range plans {
+		if msg := s.portsTaken(ctx, u, ps.app, nil); msg != "" {
+			writeErr(w, 409, ps.app.Name+": "+msg)
+			return
+		}
+	}
 	if project == nil {
 		project, err = s.store.CreateProject(ctx, newName)
 		if errors.Is(err, store.ErrConflict) {
@@ -458,7 +475,11 @@ func (s *Server) importHandler(w http.ResponseWriter, r *http.Request, u *store.
 		}
 	}
 	for _, ps := range plans {
-		ps.app.ProjectID = project.ID
+		ps.app.ProjectID, ps.app.ProjectName = project.ID, project.Name
+		if msg := s.autoHostTaken(ctx, ps.app); msg != "" {
+			ps.app.AutoDomain = false
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %s, so it was turned off", ps.app.Name, msg))
+		}
 		if err := s.store.CreateApp(ctx, ps.app); err != nil {
 			s.storeErr(w, err)
 			return
@@ -470,6 +491,10 @@ func (s *Server) importHandler(w http.ResponseWriter, r *http.Request, u *store.
 				continue
 			}
 			d.AppID = ps.app.ID
+			if msg := s.hostElsewhere(ctx, u, ps.app, d.Host); msg != "" {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %s, so it was skipped", ps.app.Name, msg))
+				continue
+			}
 			if err := s.store.CreateDomain(ctx, &d); err != nil {
 				if errors.Is(err, store.ErrConflict) {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("%s: domain %s is already used by another app and was skipped", ps.app.Name, d.Label()))

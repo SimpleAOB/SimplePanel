@@ -295,7 +295,14 @@ func (s *Server) loadJob(w http.ResponseWriter, r *http.Request, u *store.User, 
 		return nil, false
 	}
 	if j.AppID == nil {
-		return j, requireAdmin(w, u)
+		if !requireAdmin(w, u) {
+			return nil, false
+		}
+		if u.Token != nil && r.Method != http.MethodGet {
+			writeErr(w, 403, panelBackupSessionOnly)
+			return nil, false
+		}
+		return j, true
 	}
 	if _, ok := s.loadAppID(w, r, u, *j.AppID, need); !ok {
 		return nil, false
@@ -386,6 +393,11 @@ func (s *Server) writeBackupOverview(w http.ResponseWriter, r *http.Request, u *
 		"destinations": dests, "timezone": zone, "admin": u.IsAdmin()})
 }
 
+// panelBackupSessionOnly refuses panel backups to API tokens: the panel's
+// database holds every secret on the server (Git keys, registry and S3
+// passwords), which tokens must never be able to read.
+const panelBackupSessionOnly = "panel backups can only be made and downloaded from the panel itself, not with an API token"
+
 func (s *Server) runBackup(w http.ResponseWriter, r *http.Request, u *store.User) {
 	var app *store.App
 	if r.PathValue("id") != "" {
@@ -399,6 +411,9 @@ func (s *Server) runBackup(w http.ResponseWriter, r *http.Request, u *store.User
 		}
 		app = a
 	} else if !requireAdmin(w, u) {
+		return
+	} else if u.Token != nil {
+		writeErr(w, 403, panelBackupSessionOnly)
 		return
 	}
 	var in struct {
@@ -480,6 +495,9 @@ func (s *Server) remoteBackups(w http.ResponseWriter, r *http.Request, u *store.
 		app = a
 	} else if !requireAdmin(w, u) {
 		return
+	} else if u.Token != nil {
+		writeErr(w, 403, panelBackupSessionOnly)
+		return
 	}
 	did, _ := strconv.ParseInt(r.URL.Query().Get("destination"), 10, 64)
 	dest, err := s.store.BackupDestination(r.Context(), did)
@@ -505,6 +523,10 @@ func (s *Server) downloadBackup(w http.ResponseWriter, r *http.Request, u *store
 	if r.PathValue("id") != "" {
 		b, ok := s.loadBackup(w, r, u, store.LevelDeploy)
 		if !ok {
+			return
+		}
+		if b.Kind == "panel" && u.Token != nil {
+			writeErr(w, 403, panelBackupSessionOnly)
 			return
 		}
 		if b.Status != "succeeded" {

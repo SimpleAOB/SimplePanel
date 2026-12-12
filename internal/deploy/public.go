@@ -352,6 +352,16 @@ func (m *Manager) PortUser(ctx context.Context, port int, self *store.App) (stri
 		if s.Spec.Name == own || s.Spec.EndpointSpec == nil {
 			continue
 		}
+		if s.Spec.Name == self.ServiceName() {
+			// The app's own service: Docker (not another program) is
+			// what listens on the ports it publishes now.
+			for _, p := range s.Spec.EndpointSpec.Ports {
+				if int(p.PublishedPort) == port {
+					return "", nil
+				}
+			}
+			continue
+		}
 		for _, p := range s.Spec.EndpointSpec.Ports {
 			if int(p.PublishedPort) == port {
 				return fmt.Sprintf("the Docker service %s already uses port %d", s.Spec.Name, port), nil

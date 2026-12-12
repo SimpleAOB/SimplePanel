@@ -42,6 +42,10 @@ func (s *Server) loadQueryDB(w http.ResponseWriter, r *http.Request, u *store.Us
 	return a, true
 }
 
+// queryUsersRefreshed holds the databases whose read-only user was set up
+// since the panel started.
+var queryUsersRefreshed sync.Map
+
 // withQueryUser runs fn with the read-only user's password, creating the
 // user the first time, and once more after re-creating it if the database
 // says it's missing (Redis restarted, a backup was restored…).
@@ -54,7 +58,10 @@ func (s *Server) withQueryUser(ctx context.Context, a *store.App, fn func(pw str
 		if err != nil {
 			return "", err
 		}
-		if pw != "" && !force {
+		// Redis users get their rules re-applied once per panel start, so
+		// rule changes in an update (like -@blocking) reach existing users.
+		_, fresh := queryUsersRefreshed.Load(a.ID)
+		if pw != "" && !force && (fresh || a.Kind != "redis") {
 			return pw, nil
 		}
 		if pw == "" {
@@ -63,6 +70,7 @@ func (s *Server) withQueryUser(ctx context.Context, a *store.App, fn func(pw str
 		if err := s.deploy.EnableQueryUser(ctx, a, pw); err != nil {
 			return "", err
 		}
+		queryUsersRefreshed.Store(a.ID, true)
 		return pw, s.store.SetQueryPassword(ctx, a.ID, pw)
 	}
 	pw, err := setup(false)

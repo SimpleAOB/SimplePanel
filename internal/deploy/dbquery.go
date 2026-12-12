@@ -493,8 +493,9 @@ func (m *Manager) redisAdmin(ctx context.Context, app *store.App, args ...string
 }
 
 // redisACL is the read-only user's rule set: every key, no pub/sub
-// channels, read commands except dangerous ones.
-var redisACL = []string{"reset", "on", "~*", "resetchannels", "-@all", "+@read", "-@dangerous", "+ping", "+type", "+ttl", "+pttl"}
+// channels, read commands except dangerous and blocking ones (XREAD
+// BLOCK 0 would hold the exec open forever).
+var redisACL = []string{"reset", "on", "~*", "resetchannels", "-@all", "+@read", "-@dangerous", "-@blocking", "+ping", "+type", "+ttl", "+pttl"}
 
 func (m *Manager) redisSetUser(ctx context.Context, app *store.App, password string) error {
 	args := append([]string{"ACL", "SETUSER", queryUser}, redisACL...)
@@ -718,6 +719,11 @@ func SplitRedisCommand(s string) ([]string, error) {
 	}
 	if len(args) > 1000 {
 		return nil, errors.New("too many arguments")
+	}
+	// redis-cli reads leading words that start with "-" as its own options
+	// (-h sends the password to another host, -r -1 loops forever).
+	if strings.HasPrefix(args[0], "-") {
+		return nil, errors.New("start with a Redis command, not an option")
 	}
 	return args, nil
 }

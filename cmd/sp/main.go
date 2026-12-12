@@ -54,7 +54,8 @@ Usage: sp <command> [arguments]
   launches SERVICE                list recent container starts (launches)
   restart | stop | start SERVICE
 
-  env list SERVICE                list environment variables
+  env list SERVICE                list environment variable names (values
+                                  are only shown in the panel)
   env set SERVICE KEY=VALUE... [--deploy]
   env unset SERVICE KEY... [--deploy]
 

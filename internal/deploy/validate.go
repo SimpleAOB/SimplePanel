@@ -35,8 +35,24 @@ func ValidImage(s string) error {
 	if len(s) > 255 || !imageRe.MatchString(s) {
 		return errors.New("not a valid image reference (example: nginx:1.27 or ghcr.io/org/app:latest)")
 	}
+	if name, _, _ := strings.Cut(s, "@"); hexNameRe.MatchString(name) {
+		// Docker reads a bare hex name as an image ID prefix, which could
+		// pick any image on this server.
+		return errors.New("that looks like an image ID; use the image's name (example: nginx:1.27)")
+	}
+	n := strings.ToLower(s)
+	for _, p := range []string{"simplepanel/", "docker.io/simplepanel/", "index.docker.io/simplepanel/", "registry-1.docker.io/simplepanel/"} {
+		if strings.HasPrefix(n, p) {
+			// Images the panel builds are named simplepanel/<project>_<app>;
+			// apps can't run another app's build.
+			return errors.New("simplepanel/ images are the panel's own builds and can't be used directly")
+		}
+	}
 	return nil
 }
+
+// hexNameRe matches an image name that Docker could take as an image ID.
+var hexNameRe = regexp.MustCompile(`^(sha256:)?[a-f0-9]+(:latest)?$`)
 
 // ValidGitURL accepts https URLs without embedded credentials, and SSH
 // URLs (git@host:owner/repo.git or ssh://git@host[:port]/path) for
@@ -126,6 +142,11 @@ func CleanRelPath(s string) (string, error) {
 	}
 	if strings.HasPrefix(s, "/") || strings.Contains(s, "\\") {
 		return "", errors.New("path must be relative to the repository root")
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("path can't contain control characters or line breaks")
+		}
 	}
 	c := path.Clean(s)
 	if c == ".." || strings.HasPrefix(c, "../") {

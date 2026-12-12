@@ -36,6 +36,10 @@ func (s *Server) imageInfo(w http.ResponseWriter, r *http.Request, u *store.User
 		writeErr(w, 400, "enter an image name")
 		return
 	}
+	if err := deploy.ValidImage(image); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if !s.imageLimit.Allow(strconv.FormatInt(u.ID, 10)) {
 		writeErr(w, 429, "too many image lookups; wait a minute")
 		return

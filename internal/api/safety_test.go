@@ -75,7 +75,8 @@ func TestHTTPSOnly(t *testing.T) {
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.Header.Set(csrfHeader, "1")
 	for _, ck := range c.Jar.Cookies(req.URL) {
-		req.AddCookie(ck)
+		// Over HTTPS the session cookie carries the __Host- prefix.
+		req.AddCookie(&http.Cookie{Name: "__Host-" + ck.Name, Value: ck.Value})
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {

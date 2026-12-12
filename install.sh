@@ -20,6 +20,10 @@
 #                   Docker once). New servers get it automatically.
 #   SP_PROTECT_HOST=0  never set up the memory cap
 
+# Everything runs from main, called on the last line: if the download is
+# cut off part way, the shell finds an unfinished function and runs
+# nothing, instead of running half of the installer.
+main() {
 set -eu
 
 SP_REPO=ghcr.io/simpleaob/simplepanel
@@ -470,3 +474,6 @@ if [ -n "$host_cap" ]; then
 fi
 printf '\n  Ports 80 and 443 must be reachable for domains and HTTPS.\n'
 printf '  Tip: set a panel domain in Settings, then firewall port %s.\n\n' "$SP_PORT"
+}
+
+main "$@"
