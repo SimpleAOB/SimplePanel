@@ -391,6 +391,32 @@ var migrations = []string{
 	DROP TABLE domains;
 	ALTER TABLE domains_new RENAME TO domains;
 	CREATE INDEX domains_app ON domains(app_id);`,
+	// v13: log shipping destinations (Grafana Loki, syslog, OTLP, HTTP).
+	// secret is write-only: it never leaves the server except to its own
+	// destination.
+	`CREATE TABLE log_destinations (
+		id INTEGER PRIMARY KEY,
+		name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+		kind TEXT NOT NULL,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		url TEXT NOT NULL,
+		protocol TEXT NOT NULL DEFAULT '',
+		auth TEXT NOT NULL DEFAULT 'none',
+		username TEXT NOT NULL DEFAULT '',
+		header TEXT NOT NULL DEFAULT '',
+		secret TEXT NOT NULL DEFAULT '',
+		tenant TEXT NOT NULL DEFAULT '',
+		labels TEXT NOT NULL DEFAULT '',
+		framing TEXT NOT NULL DEFAULT '',
+		facility INTEGER NOT NULL DEFAULT 1,
+		ca_cert TEXT NOT NULL DEFAULT '',
+		all_apps INTEGER NOT NULL DEFAULT 1,
+		app_ids TEXT NOT NULL DEFAULT '[]',
+		builds INTEGER NOT NULL DEFAULT 1,
+		cron INTEGER NOT NULL DEFAULT 1,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	);`,
 }
 
 func (s *Store) migrate() error {

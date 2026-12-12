@@ -68,6 +68,8 @@ Errors come back as `{"error": "message"}` with a 4xx or 5xx status.
 | Public access certificate, recent connections | `GET /api/apps/{id}/public/cert` (PEM), `GET /api/apps/{id}/public/log` |
 | New database password | `POST /api/apps/{id}/password` (owners and admins; also updates and redeploys apps in the project that used the old one) |
 | Saved queries and your history | `GET`/`POST /api/apps/{id}/query/saved`, `DELETE /api/saved-queries/{id}`, `GET /api/apps/{id}/query/history` |
+| Log shipping destinations (owners and admins) | `GET`/`POST /api/log-destinations`, `PUT`/`DELETE /api/log-destinations/{id}`, `POST /api/log-destinations/test` (sends one line without saving). Body: `{"name","kind":"loki"\|"syslog"\|"otlp"\|"http","url","protocol":"udp"\|"tcp"\|"tls","auth":"none"\|"basic"\|"bearer"\|"header","username","header","secret","allApps":true,"appIds":[],"builds":true,"cron":true,"enabled":true}`; advanced: `tenant`, `labels`, `framing`, `facility`, `caCert`. `secret` is write-only (blank keeps it; responses only say `hasSecret`) |
+| Which destinations get a service's logs | `GET /api/apps/{id}/log-shipping`; owners and admins: `PUT /api/apps/{id}/log-shipping {"destinationId":1,"include":true}` |
 
 Deploys, starts and restarts are refused with `409 {"code":"memory_pressure"}`
 while the server uses 90% or more of its memory. Owners and admins can add

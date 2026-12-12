@@ -9,6 +9,7 @@ export function settingsSections(admin) {
     ['monitoring', 'Monitoring', 'chart', true],
     ['git', 'Git', 'git', true],
     ['registries', 'Registries', 'box', true],
+    ['logs', 'Log shipping', 'send', true],
     ['api', 'API & CLI', 'terminal', false],
     ['ai', 'Connect an AI', 'sparkles', false],
     ['account', 'Account', 'user', false],

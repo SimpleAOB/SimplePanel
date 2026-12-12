@@ -184,6 +184,26 @@ reused for it.
 Automatic builds for server apps without a Dockerfile (Nixpacks or
 buildpacks) are planned.
 
+### Log shipping
+
+Destinations (Grafana Loki push API, RFC 5424 syslog over UDP/TCP/TLS,
+OTLP/HTTP JSON, or a plain JSON array over HTTP) live in the
+`log_destinations` table (`internal/logship`). The panel forwards logs itself
+instead of switching Docker's log driver: changing the driver would restart
+every service, needs a plugin for Loki, can stop containers from starting
+when a syslog server is down, and would break the panel's own log views.
+
+Every 5 seconds the shipper lists the containers labelled `simplepanel.app`
+and follows the log stream (`/containers/{id}/logs?follow=1`) of each one a
+destination wants; containers that start and exit between two polls are read
+once from their first line. Lines go into a bounded queue per destination
+(5,000 lines / 4 MB, oldest dropped) and out in batches of up to 1,000 lines
+every second, with retries and backoff. Nothing runs without an enabled
+destination. A checkpoint saved every 30 seconds lets a restarted panel catch
+up (at most one hour back). Build logs (already masked) and cron output are
+sent when they finish. Secrets are write-only, redirects are never followed,
+and credentials are refused over plain HTTP unless the host is internal.
+
 ### Databases (PostgreSQL, MySQL, MariaDB, MongoDB, Redis)
 1. User picks an engine and a name. SimplePanel generates a user, a random
    password (and a root password for MySQL/MariaDB) as environment variables

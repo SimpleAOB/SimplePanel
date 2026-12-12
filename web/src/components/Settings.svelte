@@ -11,6 +11,7 @@
   import Account from './settings/Account.svelte';
   import Git from './settings/Git.svelte';
   import Registries from './settings/Registries.svelte';
+  import LogShipping from './settings/LogShipping.svelte';
   import ApiCli from './settings/ApiCli.svelte';
 
   let sections = $derived(settingsSections(isAdmin()));
@@ -39,6 +40,8 @@
     <Git />
   {:else if current === 'registries'}
     <Registries />
+  {:else if current === 'logs'}
+    <LogShipping />
   {:else if current === 'api'}
     <ApiCli />
   {:else if current === 'ai'}
