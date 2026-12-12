@@ -15,6 +15,9 @@
     shown = $bindable([]), // lines currently shown, for "download shown"
     total = $bindable(0),
     compact = false,
+    prefiltered = false, // the server already searched and filtered: only highlight
+    hasOlder = false, // older lines can be loaded with onolder
+    onolder = null,
   } = $props();
 
   let box = $state();
@@ -33,6 +36,7 @@
   });
   let lines = $derived(parseLog(text));
   let visible = $derived.by(() => {
+    if (prefiltered) return lines;
     const keep = LEVELS[level] || LEVELS.all;
     return lines.filter((l) => keep(l) && lineMatches(l, re));
   });
@@ -68,6 +72,25 @@
     lastTop = box.scrollTop;
     if (atEnd && !follow) follow = true;
     else if (!atEnd && up && follow) follow = false;
+    // Reaching the top loads the page before it.
+    if (up && box.scrollTop < 80 && hasOlder) older();
+  }
+
+  // Loads older lines above, keeping the lines in view where they are.
+  let loadingOlder = $state(false);
+  async function older() {
+    if (loadingOlder || !onolder) return;
+    loadingOlder = true;
+    follow = false;
+    const h = box.scrollHeight;
+    const top = box.scrollTop;
+    try {
+      await onolder();
+      await tick();
+      if (box) box.scrollTop = top + (box.scrollHeight - h);
+    } finally {
+      loadingOlder = false;
+    }
   }
 
   function jump() {
@@ -89,6 +112,13 @@
     tabindex="0"
   >
     <div bind:this={inner}>
+    {#if hasOlder && lines.length > 0}
+      <div class="older">
+        <button class="btn small" onclick={older} disabled={loadingOlder}>
+          {loadingOlder ? 'Loading…' : 'Load older lines'}
+        </button>
+      </div>
+    {/if}
     {#if lines.length === 0}
       <p class="empty">{empty}</p>
     {:else if visible.length === 0}
@@ -183,6 +213,12 @@
     color: inherit;
     border-radius: 2px;
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--sp-accent) 60%, transparent);
+  }
+  .older {
+    display: flex;
+    justify-content: center;
+    padding: var(--sp-space-1) 0 var(--sp-space-2);
+    font-family: var(--sp-font-sans);
   }
   .empty {
     margin: 0;
