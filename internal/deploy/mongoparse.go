@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -54,15 +55,48 @@ func ParseMongoQuery(q string) (*MongoQuery, error) {
 	if mq.Method == "distinct" && len(mq.Args) == 0 {
 		return nil, errors.New("distinct needs a field name")
 	}
-	if mq.Method == "aggregate" {
-		for _, a := range mq.Args {
-			s := string(a)
-			if strings.Contains(s, `"$out"`) || strings.Contains(s, `"$merge"`) {
+	// Projections take aggregation expressions too ($function runs there).
+	for _, a := range append(slices.Clone(mq.Args), mq.Sort, mq.Projection) {
+		if len(a) == 0 {
+			continue
+		}
+		var v any
+		if err := json.Unmarshal(a, &v); err != nil {
+			return nil, fmt.Errorf("couldn't read the query: %v", err)
+		}
+		if k := forbiddenMongoKey(v); k != "" {
+			if k == "$out" || k == "$merge" {
 				return nil, errors.New("$out and $merge write data; the Query tab is read-only")
 			}
+			return nil, fmt.Errorf("%s runs JavaScript on the server, which the Query tab doesn't allow", k)
 		}
 	}
 	return mq, nil
+}
+
+// forbiddenMongoKey finds, at any depth, an operator that writes ($out,
+// $merge) or runs server-side JavaScript ($where, $function,
+// $accumulator). Decoding first means escapes like "\u0024out" can't hide one.
+func forbiddenMongoKey(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			switch k {
+			case "$out", "$merge", "$where", "$function", "$accumulator":
+				return k
+			}
+			if f := forbiddenMongoKey(e); f != "" {
+				return f
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if f := forbiddenMongoKey(e); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
 }
 
 type mparser struct {

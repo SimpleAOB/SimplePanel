@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Static sites: when a Git app has no Dockerfile (or the user picks
@@ -136,7 +137,22 @@ func WriteStaticDockerfile(ctxDir string, o StaticOptions) (string, string, erro
 	if err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(filepath.Join(ctxDir, staticDockerfile), []byte(df), 0o644); err != nil {
+	// The context is a cloned repository, so the name may already exist
+	// as a symlink pointing anywhere in the panel's filesystem: remove
+	// whatever is there and create a fresh file without following links.
+	p := filepath.Join(ctxDir, staticDockerfile)
+	if err := os.RemoveAll(p); err != nil {
+		return "", "", err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := f.WriteString(df); err != nil {
+		f.Close()
+		return "", "", err
+	}
+	if err := f.Close(); err != nil {
 		return "", "", err
 	}
 	return staticDockerfile, df, nil

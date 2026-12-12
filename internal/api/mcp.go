@@ -74,7 +74,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ip := clientIP(r)
+	ip := rateIP(r)
 	if s.mcpAuthLimit.Blocked(ip) {
 		writeErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
@@ -993,6 +993,11 @@ func init() {
 				}
 				d, err := c.s.store.Deployment(c.ctx, a.ID)
 				if err != nil {
+					return nil, fmt.Errorf("deployment %d not found", a.ID)
+				}
+				// Deployments of projects the user can't see don't exist for them.
+				app, err := c.s.store.App(c.ctx, d.AppID)
+				if err != nil || c.s.level(c.ctx, c.user, app.ProjectID) < store.LevelView {
 					return nil, fmt.Errorf("deployment %d not found", a.ID)
 				}
 				if a.Tail <= 0 || a.Tail > 2000 {

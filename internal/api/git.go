@@ -300,7 +300,7 @@ func (s *Server) githubManifest(w http.ResponseWriter, r *http.Request, u *store
 // cross-site navigation: the one-time state (tied to the admin who started
 // the flow) authenticates the request instead.
 func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
-	if !s.hookLimit.Allow("gh-callback:" + clientIP(r)) {
+	if !s.hookLimit.Allow("gh-callback:" + rateIP(r)) {
 		writeErr(w, 429, "rate limited")
 		return
 	}
@@ -454,12 +454,13 @@ func (s *Server) linkRepo(r *http.Request, a *store.App, providerID int64, repo 
 	if err := validRepo(repo); err != nil {
 		return err
 	}
-	if a.GitProviderID == providerID && strings.EqualFold(a.GitRepo, repo) && a.Source == "git" {
-		return nil // unchanged
-	}
 	p, err := s.store.GitProvider(r.Context(), providerID)
 	if err != nil {
 		return errors.New("that Git connection doesn't exist")
+	}
+	if a.GitProviderID == providerID && strings.EqualFold(a.GitRepo, repo) && a.Source == "git" {
+		a.GitURL = s.git.RepoCloneURL(p, a.GitRepo) // the connection's token only goes there
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
@@ -608,10 +609,34 @@ func validGitHubSignature(secret string, body []byte, sig string) bool {
 	return hmac.Equal(mac.Sum(nil), want)
 }
 
+// recentDeliveries remembers the bodies (by hash) of recent signed GitHub
+// deliveries; the delivery ID header isn't signed, so the body is the key.
+var recentDeliveries = struct {
+	sync.Mutex
+	seen  map[[32]byte]bool
+	order [][32]byte
+}{seen: map[[32]byte]bool{}}
+
+func seenDelivery(body []byte) bool {
+	h := sha256.Sum256(body)
+	recentDeliveries.Lock()
+	defer recentDeliveries.Unlock()
+	if recentDeliveries.seen[h] {
+		return true
+	}
+	recentDeliveries.seen[h] = true
+	recentDeliveries.order = append(recentDeliveries.order, h)
+	if len(recentDeliveries.order) > 2000 {
+		delete(recentDeliveries.seen, recentDeliveries.order[0])
+		recentDeliveries.order = recentDeliveries.order[1:]
+	}
+	return false
+}
+
 // githubHook receives events for every GitHub App this panel created. The
 // signature identifies (and authenticates) the app.
 func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) {
-	if !s.hookLimit.Allow(clientIP(r)) {
+	if !s.hookLimit.Allow(rateIP(r)) {
 		writeErr(w, 429, "rate limited")
 		return
 	}
@@ -637,6 +662,12 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "bad signature")
 		return
 	}
+	if seenDelivery(body) {
+		// A signed delivery stays valid forever, so a captured one could be
+		// sent again (redeploys, previews of a closed pull request).
+		writeJSON(w, 200, map[string]string{"status": "ignored", "reason": "this delivery was already received"})
+		return
+	}
 	ev, err := gitprovider.ParseGitHub(r.Header.Get("X-GitHub-Event"), githubPayload(r, body))
 	if err != nil {
 		writeErr(w, 400, "invalid payload")
@@ -648,7 +679,7 @@ func (s *Server) githubHook(w http.ResponseWriter, r *http.Request) {
 // gitlabHook receives events from GitLab projects linked through a GitLab
 // connection; the X-Gitlab-Token header carries the connection's secret.
 func (s *Server) gitlabHook(w http.ResponseWriter, r *http.Request) {
-	if !s.hookLimit.Allow(clientIP(r)) {
+	if !s.hookLimit.Allow(rateIP(r)) {
 		writeErr(w, 429, "rate limited")
 		return
 	}

@@ -224,7 +224,7 @@ func (s *Server) resetUser(w http.ResponseWriter, r *http.Request, u *store.User
 
 // getInvite tells the invite page whose account it is for.
 func (s *Server) getInvite(w http.ResponseWriter, r *http.Request) {
-	if !s.loginLimit.Allow("invite:" + clientIP(r)) {
+	if !s.loginLimit.Allow("invite:" + rateIP(r)) {
 		writeErr(w, 429, "too many attempts, try again later")
 		return
 	}
@@ -238,7 +238,7 @@ func (s *Server) getInvite(w http.ResponseWriter, r *http.Request) {
 
 // acceptInvite sets the password and signs the user in.
 func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request) {
-	if !s.loginLimit.Allow("invite:" + clientIP(r)) {
+	if !s.loginLimit.Allow("invite:" + rateIP(r)) {
 		writeErr(w, 429, "too many attempts, try again later")
 		return
 	}

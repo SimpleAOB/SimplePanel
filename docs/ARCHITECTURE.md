@@ -143,7 +143,14 @@ public address like any other client.
    context, and calls Docker's `/build` API. The build log streams into the
    deployment record and is visible in the UI.
 3. The image is tagged `simplepanel/<project>_<app>:<deployment-id>` and the
-   service is updated as above.
+   service is updated as above, **by image ID** (`sha256:…`), not by tag:
+   Swarm tries to pull a tag every time a task starts, and `simplepanel/` is
+   a Docker Hub namespace, so a tag would let whoever owns that namespace
+   swap in their own image. Apps can't use `simplepanel/…` images or bare
+   image IDs as their image, and a build only falls back to cached base
+   images when the registry is rate limited or unreachable, not when an
+   image doesn't exist there (so a Dockerfile can't `FROM` another
+   project's build).
 4. Each app gets a secret **deploy webhook URL** so a push to GitHub/GitLab can
    trigger a redeploy.
 
@@ -374,7 +381,7 @@ stored, so unlinking keeps it deployable.
   that SimplePanel converts into the app's ID, private key, webhook secret and
   client secret. Each install therefore owns its own GitHub App; there is no
   central app or relay. The callback is authenticated by a one-time `state`
-  (10 minutes), because the `SameSite=Strict` session cookie isn't sent on a
+  (1 hour), because the `SameSite=Strict` session cookie isn't sent on a
   cross-site redirect. API calls use an RS256 app JWT exchanged for
   installation tokens, cached until shortly before they expire. Clones use
   an installation token scoped to the repository.
@@ -449,12 +456,21 @@ similar to deploy). Code: `internal/deploy/dbquery.go`, `mongoparse.go`,
   recreates it and retries once.
 - **No exposed ports, no drivers.** Queries run through the database's own
   client inside its container (`psql`, `mysql`/`mariadb`, `mongosh`,
-  `redis-cli`), like AI read-only access.
+  `redis-cli`), like AI read-only access. The clients must never interpret
+  the user's text as their own commands (psql's `\!` and mysql's `system`
+  run a shell in the container): psql refuses a query that starts with a
+  backslash, MySQL/MariaDB queries reach the server hex-encoded through
+  `PREPARE` (one statement at a time), and Redis commands can't start with
+  a `-` option. Queries that outlive the time limit (a user can lift its own
+  `statement_timeout`; MySQL's `max_execution_time` only covers SELECT) are
+  ended with `pg_terminate_backend` or `KILL` when the panel stops waiting.
 - **MongoDB queries are parsed, not evaluated.** `db.orders.find({...}).sort(...)`
   is parsed by the panel into collection, method and Extended JSON
   arguments and handed to a fixed mongosh script as data, so no JavaScript
   the user types ever runs (mongosh could otherwise read files in the
-  container). Only find, findOne, aggregate (without `$out`/`$merge`),
+  container); `$where`, `$function` and `$accumulator`, which run
+  JavaScript on the server, are refused at any depth. Only find, findOne,
+  aggregate (without `$out`/`$merge`),
   countDocuments, estimatedDocumentCount and distinct are accepted.
 - **Who:** owners and admins always; developers and viewers need the
   "Query databases" permission (`users.db_query`, off by default) and

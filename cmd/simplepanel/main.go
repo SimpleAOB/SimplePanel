@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -133,6 +134,11 @@ func run(log *slog.Logger) error {
 		p, err := st.GitProvider(ctx, app.GitProviderID)
 		if err != nil {
 			return "", nil // disconnected: fall back to the app's own token
+		}
+		// The connection's token is only for the linked repository: if the
+		// app's URL was changed to point elsewhere, don't send it there.
+		if want := gits.RepoCloneURL(p, app.GitRepo); !sameRepoURL(app.GitURL, want) {
+			return "", fmt.Errorf("the app's Git URL (%s) isn't the linked repository %s on %s; pick the repository again in the app's settings", app.GitURL, app.GitRepo, p.Name)
 		}
 		return gits.CloneToken(ctx, p, app.GitRepo)
 	}
@@ -318,4 +324,13 @@ func hostProc() string {
 		return "/host/proc"
 	}
 	return ""
+}
+
+// sameRepoURL compares two HTTPS clone URLs, ignoring case and a ".git"
+// suffix.
+func sameRepoURL(a, b string) bool {
+	norm := func(s string) string {
+		return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), "/"), ".git")
+	}
+	return a != "" && norm(a) == norm(b)
 }
