@@ -76,7 +76,7 @@ function loadJSON(key, fallback) {
   }
 }
 export const logPrefs = $state(
-  loadJSON('sp-log-prefs', { wrap: true, timestamps: true, tail: 500, level: 'all', since: 0, regex: false, caseSensitive: false }),
+  loadJSON('sp-log-prefs', { wrap: true, timestamps: true, tail: 300, level: 'all', since: 0, regex: false, caseSensitive: false }),
 );
 export function saveLogPrefs() {
   save('sp-log-prefs', JSON.stringify(logPrefs));

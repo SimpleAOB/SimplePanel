@@ -28,6 +28,10 @@
   const DEFAULT_WIDTH = 420;
 
   let logs = $state('');
+  let older = $state(''); // cursor for the lines before what's loaded
+  let newest = ''; // cursor to poll for new lines
+  let filteredBy = $state(''); // the server search/level the loaded lines match
+  let partial = $state(false); // the search couldn't reach the oldest lines
   let runs = $state([]);
   let deps = $state([]);
   let dep = $state(null);
@@ -50,31 +54,108 @@
   let pulled = $derived(!!app && (app.source === 'image' || (app.kind && app.kind !== 'app')));
 
   // ---- Loading ----
+  // Logs load one page at a time: the newest lines first, older pages on
+  // scrolling up, and only new lines while following a live log. Searches
+  // and level filters run on the server, over the whole log.
 
-  function logsQuery(extra = '') {
+  const MAX_LOADED = 20000; // lines kept in the browser before starting over
+
+  // The server-side filter for the current search box and level.
+  function filterParams() {
     const p = new URLSearchParams();
-    p.set('tail', String(logPrefs.tail || 500));
-    if (logPrefs.since) p.set('since', String(Math.floor(Date.now() / 1000) - logPrefs.since));
-    if (panel.run) p.set('run', String(panel.run));
-    return `/apps/${aid}/logs?${p}${extra}`;
+    if (query && !search?.error) {
+      p.set('q', query);
+      if (logPrefs.regex) p.set('regex', '1');
+      if (logPrefs.caseSensitive) p.set('case', '1');
+    }
+    if (ui.advanced && logPrefs.level !== 'all') p.set('level', logPrefs.level);
+    return p;
   }
 
+  function logsQuery(extra = {}) {
+    const p = filterParams();
+    p.set('tail', String(logPrefs.tail || 300));
+    if (logPrefs.since && ui.advanced) p.set('since', String(Math.floor(Date.now() / 1000) - logPrefs.since));
+    if (panel.run) p.set('run', String(panel.run));
+    for (const [k, v] of Object.entries(extra)) p.set(k, v);
+    return `/apps/${aid}/logs?${p}`;
+  }
+
+  // Bumped whenever what's shown changes, so late answers are dropped.
+  let gen = 0;
   let loading = false;
   async function loadLogs() {
-    if (loading) return;
+    const g = ++gen;
     loading = true;
-    const want = panel.run;
+    const filter = filterParams().toString();
     try {
       const r = await api.get(logsQuery());
-      if (panel.run !== want || panel.tab !== 'logs') return;
-      if (r.logs !== logs) logs = r.logs;
+      if (g !== gen) return;
+      if (r.logs !== logs) logs = r.logs || '';
+      older = r.older || '';
+      newest = r.newest || '';
+      partial = !!r.partial;
+      filteredBy = filter;
       error = '';
     } catch (err) {
-      error = err.message;
+      if (g === gen) error = err.message;
     } finally {
-      loading = false;
+      if (g === gen) loading = false;
     }
   }
+
+  // Fetches only the lines after the newest one shown.
+  let polling = false;
+  async function pollLogs() {
+    if (!newest) return loadLogs();
+    if (polling || loading) return;
+    polling = true;
+    const g = gen;
+    try {
+      const r = await api.get(logsQuery({ after: newest }));
+      if (g !== gen) return;
+      if (r.count) {
+        logs += r.logs;
+        if (total + r.count > MAX_LOADED) return loadLogs();
+      }
+      newest = r.newest || newest;
+      error = '';
+    } catch (err) {
+      if (g === gen) error = err.message;
+    } finally {
+      polling = false;
+    }
+  }
+
+  async function loadOlder() {
+    if (!older) return;
+    const g = gen;
+    try {
+      const r = await api.get(logsQuery({ before: older }));
+      if (g !== gen) return;
+      logs = (r.logs || '') + logs;
+      older = r.older || '';
+      partial = !!r.partial;
+    } catch (err) {
+      if (g === gen) error = err.message;
+    }
+  }
+
+  // Search on the server once typing pauses.
+  let searchTimer;
+  let lastFilter = '';
+  $effect(() => {
+    const f = filterParams().toString();
+    if (f === lastFilter) return;
+    lastFilter = f;
+    clearTimeout(searchTimer);
+    if (panel.tab !== 'logs') return;
+    searchTimer = setTimeout(() => {
+      follow = true;
+      loadLogs();
+    }, 300);
+  });
+  let prefiltered = $derived(panel.tab === 'logs' && filteredBy !== '' && filteredBy === filterParams().toString());
 
   async function loadRuns() {
     try {
@@ -120,7 +201,10 @@
   }
 
   function refresh() {
-    if (panel.tab === 'logs') loadLogs();
+    if (panel.tab === 'logs') {
+      follow = true;
+      loadLogs();
+    }
     else loadDep();
   }
 
@@ -138,7 +222,7 @@
       n++;
       if (document.hidden) return;
       if (panel.tab === 'logs') {
-        if (live) loadLogs();
+        if (live) pollLogs();
         if (n % 5 === 0) loadRuns();
       } else if (!dep || dep.id !== panel.deploymentId || live) {
         loadDep();
@@ -164,6 +248,8 @@
   function pickRun(e) {
     panel.run = Number(e.currentTarget.value) || 0;
     logs = '';
+    older = '';
+    newest = '';
     follow = true;
     loadLogs();
   }
@@ -178,7 +264,10 @@
   function setPref(k, v) {
     logPrefs[k] = v;
     saveLogPrefs();
-    if (k === 'tail' || k === 'since') loadLogs();
+    if (k === 'tail' || k === 'since') {
+      follow = true;
+      loadLogs();
+    }
   }
 
   // ---- Export ----
@@ -381,7 +470,7 @@
         onkeydown={searchKey}
         spellcheck="false"
       />
-      {#if query && !search?.error}<span class="count">{shown.length}</span>{/if}
+      {#if query && !search?.error}<span class="count" title={older ? 'Matches loaded so far. Scroll up for older ones.' : 'Matches in the whole log'}>{shown.length}{older ? '+' : ''}</span>{/if}
     </label>
     <div class="menu-wrap">
       <button class="btn small" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)} title="Download or copy">
@@ -431,9 +520,10 @@
           </select>
         </label>
         <label>
-          <span>Lines</span>
-          <select value={logPrefs.tail} onchange={(e) => setPref('tail', Number(e.currentTarget.value))}>
+          <span>Page</span>
+          <select value={logPrefs.tail} onchange={(e) => setPref('tail', Number(e.currentTarget.value))} title="Lines loaded at a time. Scroll up for more.">
             <option value={100}>100</option>
+            <option value={300}>300</option>
             <option value={500}>500</option>
             <option value={1000}>1,000</option>
             <option value={2000}>2,000</option>
@@ -452,6 +542,9 @@
 
   {#if error}<p class="error">{error}</p>{/if}
   {#if search?.error}<p class="error">Search: {search.error}</p>{/if}
+  {#if prefiltered && partial && !older}
+    <p class="note">Searched the newest 20,000 lines. Running containers' older output can't be searched; download the full log for that.</p>
+  {/if}
 
   <LogView
     {text}
@@ -462,8 +555,15 @@
     bind:follow
     bind:shown
     bind:total
+    {prefiltered}
+    hasOlder={panel.tab === 'logs' && !!older}
+    onolder={loadOlder}
     empty={panel.tab === 'logs'
-      ? panel.run
+      ? prefiltered
+        ? older
+          ? 'No matches in the newest lines. Scroll up or load older lines to keep searching.'
+          : 'No lines match the search.'
+        : panel.run
         ? 'This launch logged nothing.'
         : logPrefs.since && ui.advanced
           ? 'Nothing logged in this time range.'
@@ -482,7 +582,11 @@
         <span>Saved</span>
       {/if}
       <span class="faint">
-        {shown.length !== total ? `${shown.length.toLocaleString()} of ` : ''}{total.toLocaleString()} line{total === 1 ? '' : 's'}
+        {#if prefiltered}
+          {total.toLocaleString()}{older ? '+' : ''} match{total === 1 ? '' : 'es'}
+        {:else}
+          {shown.length !== total ? `${shown.length.toLocaleString()} of ` : ''}{total.toLocaleString()} line{total === 1 ? '' : 's'}{older ? ' loaded' : ''}
+        {/if}
       </span>
       <button class="btn ghost icon tiny" aria-label="Refresh" title="Refresh" onclick={refresh}><Icon name="refresh" size={14} /></button>
     </span>

@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/SimpleAOB/SimplePanel/internal/deploy"
+	"github.com/SimpleAOB/SimplePanel/internal/docker"
+	"github.com/SimpleAOB/SimplePanel/internal/logq"
 	"github.com/SimpleAOB/SimplePanel/internal/store"
 )
 
@@ -354,6 +356,119 @@ func tailText(s string, maxLines, maxBytes int) string {
 		s = "[… earlier output omitted]\n" + s[len(s)-maxBytes:]
 	}
 	return s
+}
+
+// logPageArgs are the paging and search arguments shared by the log tools.
+type logPageArgs struct {
+	Limit         int    `json:"limit"`
+	Tail          int    `json:"tail"` // older name for limit
+	Cursor        string `json:"cursor"`
+	Search        string `json:"search"`
+	Regex         bool   `json:"regex"`
+	CaseSensitive bool   `json:"case_sensitive"`
+	Level         string `json:"level"`
+	Since         string `json:"since"`
+	Until         string `json:"until"`
+}
+
+// MCP log pages are small by default so a log doesn't flood the AI's context.
+const (
+	mcpLogLimit    = 100
+	mcpLogMaxLimit = 1000
+	mcpLogMaxBytes = 64 << 10
+)
+
+func logPageProps(extra map[string]any) map[string]any {
+	p := map[string]any{
+		"limit":          prop("integer", fmt.Sprintf("Lines per page, 1-%d. Default %d.", mcpLogMaxLimit, mcpLogLimit)),
+		"cursor":         prop("string", "Where to continue: the cursor a previous page ended with, to read the lines before it. Keep the same filters."),
+		"search":         prop("string", "Only lines containing this text (case-insensitive by default)."),
+		"regex":          prop("boolean", "Treat search as a regular expression (RE2 syntax)."),
+		"case_sensitive": prop("boolean", "Match search's case exactly."),
+		"level":          enumProp("Only lines at this level. warn includes errors. Levels are guessed from common formats like ERROR, [warn] and level=error.", "error", "warn", "no-debug"),
+		"since":          prop("string", `Only lines after this: a duration like "15m", "2h", "1d", or an RFC 3339 time.`),
+		"until":          prop("string", `Only lines before this: a duration ago like "1h", or an RFC 3339 time.`),
+	}
+	for k, v := range extra {
+		p[k] = v
+	}
+	return p
+}
+
+func (a logPageArgs) query() (logq.Query, error) {
+	q := logq.Query{Limit: a.Limit, MaxBytes: mcpLogMaxBytes, Level: a.Level}
+	if q.Limit <= 0 {
+		q.Limit = a.Tail
+	}
+	if q.Limit <= 0 {
+		q.Limit = mcpLogLimit
+	}
+	q.Limit = min(q.Limit, mcpLogMaxLimit)
+	if !logq.ValidLevel(a.Level) {
+		return q, errors.New("level must be error, warn or no-debug")
+	}
+	var err error
+	if q.Before, err = logq.ParseCursor(a.Cursor); err != nil {
+		return q, err
+	}
+	if q.Search, err = logq.Compile(a.Search, a.Regex, a.CaseSensitive); err != nil {
+		return q, err
+	}
+	for _, f := range []struct {
+		v   string
+		dst *time.Time
+		n   string
+	}{{a.Since, &q.Since, "since"}, {a.Until, &q.Until, "until"}} {
+		if f.v == "" {
+			continue
+		}
+		u, err := parseSince(f.v)
+		if err != nil {
+			return q, errors.New(strings.Replace(err.Error(), "since", f.n, 1))
+		}
+		*f.dst = time.Unix(u, 0)
+	}
+	return q, nil
+}
+
+// logPageText renders a page of log lines for an AI, with a footer that
+// says how to get the next page.
+func logPageText(p logq.Page, q logq.Query, note string) string {
+	var b strings.Builder
+	if note != "" {
+		b.WriteString("[" + note + "]\n")
+	}
+	filtered := q.Search != nil || (q.Level != "" && q.Level != "all") || !q.Since.IsZero() || !q.Until.IsZero()
+	if p.Count == 0 {
+		switch {
+		case !q.Before.IsZero():
+			b.WriteString("No more lines before this point.")
+		case filtered:
+			b.WriteString("No lines match.")
+		default:
+			b.WriteString("No log lines.")
+		}
+	} else {
+		b.WriteString(p.Text)
+		what := "lines"
+		if filtered {
+			what = "matching lines"
+		}
+		fmt.Fprintf(&b, "--- %d %s", p.Count, what)
+		if p.BytesCut {
+			fmt.Fprintf(&b, " (page cut at %d KB)", mcpLogMaxBytes>>10)
+		}
+		b.WriteString(".")
+	}
+	switch {
+	case p.Older != "":
+		fmt.Fprintf(&b, " Older lines exist: call again with cursor=%q to read them.", p.Older)
+	case p.Partial:
+		fmt.Fprintf(&b, " Only the newest %d lines of the running containers can be searched; older ones weren't.", logq.ScanLines)
+	case p.Count > 0:
+		b.WriteString(" This is the start of the log.")
+	}
+	return b.String()
 }
 
 // invoke runs one of the web API's handlers in-process, so MCP tools get
@@ -867,22 +982,21 @@ func init() {
 		},
 		{
 			name: "get_logs", title: "Get service logs", scope: store.ScopeRead, readOnly: true,
-			description: "Returns a service's recent container output (stdout and stderr), oldest first, with timestamps. " +
+			description: "Returns one page of a service's container output (stdout and stderr), oldest line first, with timestamps. " +
+				"The first page is the end of the log. To read further back, call again with the cursor the last page ended with. " +
+				"search, level, since and until filter lines, so you can find errors without reading everything. " +
 				"Pass launch to read one container start's output, including a previous one that crashed or was replaced; " +
 				"list_launches lists them.",
-			props: map[string]any{
+			props: logPageProps(map[string]any{
 				"service": pService,
-				"tail":    prop("integer", "Number of lines from the end, 1-1000. Default 200."),
-				"since":   prop("string", `Only lines after this: a duration like "15m", "2h", "1d", or an RFC 3339 time.`),
 				"launch":  prop("integer", "Launch number from list_launches. Default: all running containers."),
-			},
+			}),
 			required: []string{"service"},
 			run: func(c *mcpCall) (any, error) {
 				var a struct {
 					Service string `json:"service"`
-					Tail    int    `json:"tail"`
-					Since   string `json:"since"`
 					Launch  int64  `json:"launch"`
+					logPageArgs
 				}
 				if err := c.bind(&a); err != nil {
 					return nil, err
@@ -891,42 +1005,35 @@ func init() {
 				if err != nil {
 					return nil, err
 				}
-				if a.Tail <= 0 {
-					a.Tail = 200
-				}
-				a.Tail = min(a.Tail, 1000)
-				since, err := parseSince(a.Since)
+				q, err := a.query()
 				if err != nil {
 					return nil, err
 				}
 				ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 				defer cancel()
-				var logs string
 				if a.Launch > 0 {
 					run, err := c.s.store.AppRun(ctx, app.ID, a.Launch)
 					if err != nil {
 						return nil, fmt.Errorf("launch %d not found: call list_launches", a.Launch)
 					}
-					logs, err = c.s.deploy.RunLogs(ctx, run, a.Tail, since)
-					if err != nil && logs == "" {
+					p, err := c.s.deploy.RunLogsPage(ctx, run, q)
+					if err != nil {
 						return nil, err
 					}
-					if strings.TrimSpace(logs) == "" {
-						return "No log lines.", nil
+					note := ""
+					if run.Truncated {
+						note = fmt.Sprintf("Only the last %d KB of this launch's output was kept.", deploy.RunLogMax>>10)
 					}
-					return tailText(logs, a.Tail, 200<<10), nil
+					return logPageText(p, q, note), nil
 				}
-				logs, err = c.s.deploy.Logs(ctx, app, a.Tail, since)
-				if err != nil && logs == "" {
-					if strings.Contains(err.Error(), "not found") {
-						return "The service isn't running yet, so there are no logs. Deploy it first.", nil
-					}
+				p, err := c.s.deploy.LogsPage(ctx, app, q)
+				if errors.Is(err, docker.ErrNotFound) {
+					return "The service isn't running yet, so there are no logs. Deploy it first.", nil
+				}
+				if err != nil {
 					return nil, err
 				}
-				if strings.TrimSpace(logs) == "" {
-					return "No log lines.", nil
-				}
-				return tailText(logs, a.Tail, 200<<10), nil
+				return logPageText(p, q, ""), nil
 			},
 		},
 		{
@@ -977,16 +1084,16 @@ func init() {
 		},
 		{
 			name: "get_deployment", title: "Get a deployment and its build log", scope: store.ScopeRead, readOnly: true,
-			description: "Shows one deployment's status and the end of its build and deploy log. Use it to find out why a deploy failed.",
-			props: map[string]any{
+			description: "Shows one deployment's status and one page of its build and deploy log (the end, by default). " +
+				"Use it to find out why a deploy failed. Page back with cursor, or filter with search and level.",
+			props: logPageProps(map[string]any{
 				"deployment_id": prop("integer", "Deployment id from list_deployments or deploy."),
-				"tail":          prop("integer", "Log lines from the end, 1-2000. Default 200."),
-			},
+			}),
 			required: []string{"deployment_id"},
 			run: func(c *mcpCall) (any, error) {
 				var a struct {
-					ID   int64 `json:"deployment_id"`
-					Tail int   `json:"tail"`
+					ID int64 `json:"deployment_id"`
+					logPageArgs
 				}
 				if err := c.bind(&a); err != nil {
 					return nil, err
@@ -995,10 +1102,15 @@ func init() {
 				if err != nil {
 					return nil, fmt.Errorf("deployment %d not found", a.ID)
 				}
-				if a.Tail <= 0 || a.Tail > 2000 {
-					a.Tail = 200
+				if a.Since != "" || a.Until != "" {
+					return nil, errors.New("build logs have no timestamps: use search or cursor instead of since and until")
 				}
-				d.Log = tailText(d.Log, a.Tail, 200<<10)
+				q, err := a.query()
+				if err != nil {
+					return nil, err
+				}
+				p := logq.Filter(d.Log, q, false)
+				d.Log = logPageText(p, q, "")
 				return d, nil
 			},
 		},
