@@ -255,7 +255,7 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, u *store.User)
 		Status deploy.Status `json:"status"`
 	}
 	out := make([]row, len(apps))
-	secrets := s.level(r.Context(), u, id) >= store.LevelDeploy
+	secrets := s.seesSecrets(r.Context(), u, id)
 	ptrs := make([]*store.App, len(apps))
 	for i := range apps {
 		ptrs[i] = &apps[i]
@@ -585,7 +585,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, u *store.User
 	if a.AutoDomain {
 		_ = s.deploy.SyncProxy(r.Context())
 	}
-	writeJSON(w, 201, a)
+	s.writeApp(w, r, u, 201, a)
 }
 
 func (s *Server) listEngines(w http.ResponseWriter, r *http.Request, _ *store.User) {
@@ -676,6 +676,9 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request, u *store
 		s.storeErr(w, err)
 		return
 	}
+	if !s.seesSecrets(r.Context(), u, a.ProjectID) {
+		redactApp(a) // the generated password is in the environment
+	}
 	writeJSON(w, 201, map[string]any{"app": a, "deployment": d, "warnings": warn})
 }
 
@@ -700,6 +703,22 @@ func (s *Server) loadAppID(w http.ResponseWriter, r *http.Request, u *store.User
 		return nil, false
 	}
 	return a, true
+}
+
+// seesSecrets reports whether u may see secret values on a project:
+// environment variable values, database passwords and deploy webhook URLs.
+// That takes Deploy access, and API tokens never see them, at any scope
+// (the owner's rule for the MCP and the REST API alike).
+func (s *Server) seesSecrets(ctx context.Context, u *store.User, projectID int64) bool {
+	return u != nil && u.Token == nil && s.level(ctx, u, projectID) >= store.LevelDeploy
+}
+
+// writeApp answers with an app, without secret values if u may not see them.
+func (s *Server) writeApp(w http.ResponseWriter, r *http.Request, u *store.User, code int, a *store.App) {
+	if !s.seesSecrets(r.Context(), u, a.ProjectID) {
+		redactApp(a)
+	}
+	writeJSON(w, code, a)
 }
 
 // redactApp removes values only users who can deploy may see: environment
@@ -727,6 +746,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 		return
 	}
 	lvl := s.level(r.Context(), u, a.ProjectID)
+	secrets := s.seesSecrets(r.Context(), u, a.ProjectID)
 	domains, err := s.store.Domains(r.Context(), a.ID)
 	if err != nil {
 		s.storeErr(w, err)
@@ -754,7 +774,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 		}
 		out["lastDeployment"] = last
 	}
-	if lvl >= store.LevelDeploy {
+	if secrets {
 		out["webhookPath"] = "/api/hooks/deploy/" + a.WebhookToken
 	}
 	if a.RegistryID != 0 {
@@ -782,7 +802,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 	}
 	if a.IsDatabase() {
 		info := deploy.DatabaseInfo(a)
-		if lvl < store.LevelDeploy && info != nil {
+		if !secrets && info != nil {
 			info.URL = info.URLTemplate(info.Host)
 			info.Password, info.RootPassword = "", ""
 		}
@@ -794,7 +814,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 			out["aiAccessSupported"] = e.AIAccess
 		}
 	}
-	if lvl < store.LevelDeploy {
+	if !secrets {
 		redactApp(a)
 	}
 	writeJSON(w, 200, out)
@@ -819,6 +839,16 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, u *store.User
 		return
 	}
 	oldPorts, hadAuto := slices.Clone(a.Ports), a.AutoDomain
+	if !s.seesSecrets(r.Context(), u, a.ProjectID) {
+		// Clients that can't see values get names only ("KEY="); sending
+		// that back unchanged keeps the values instead of clearing them.
+		if in.Env == keysOnly(a.Env) {
+			in.Env = a.Env
+		}
+		if in.PreviewEnv != nil && *in.PreviewEnv == keysOnly(a.PreviewEnv) {
+			in.PreviewEnv = &a.PreviewEnv
+		}
+	}
 	if err := in.apply(a); err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -867,7 +897,7 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, u *store.User
 			s.log.Error("proxy sync", "err", err)
 		}
 	}
-	writeJSON(w, 200, a)
+	s.writeApp(w, r, u, 200, a)
 }
 
 func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, u *store.User) {

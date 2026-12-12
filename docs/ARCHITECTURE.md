@@ -428,10 +428,16 @@ notification.
 
 The REST API that the UI uses also accepts `Authorization: Bearer` tokens.
 Tokens carry an `api_access` flag: only tokens created under API & CLI have
-it, so tokens made for AI assistants stay MCP-only and can't use the REST
-API to read secrets. A token's level is the lower of its scope and its
-user's role. Requests that could grant more access (users, tokens, Git
-connections, backup keys) are session-only. Token requests are logged in the
+it, so tokens made for AI assistants stay MCP-only. **No token reads
+secrets, at any scope** (the owner's rule, as for the MCP): environment
+variable values come back as names only (`KEY=`), and database passwords,
+connection URLs with passwords and deploy webhook URLs are left out. Tokens
+can still *write* variables (`PATCH /api/apps/{id}/env`, `sp env set`), and
+sending the names-only list back unchanged in an app update keeps the
+values. A token's level is the lower of its scope and its user's role.
+Requests that could grant more access or reveal secrets (users, tokens, Git
+connections, backup keys and destinations, panel backups, exports with
+variable values, webhook rotation) are session-only. Token requests are logged in the
 activity log with source `api`. Bearer requests skip the CSRF header check,
 since browsers never attach them automatically.
 

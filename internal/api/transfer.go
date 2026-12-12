@@ -79,6 +79,9 @@ type exportDomain struct {
 	HTTPS     bool   `json:"https"`
 }
 
+// envExportSessionOnly refuses exports with variable values to API tokens.
+const envExportSessionOnly = "exports with environment variable values can only be made from the panel itself, not with an API token"
+
 func (s *Server) exportService(r *http.Request, a *store.App, withEnv bool) (exportService, error) {
 	es := exportService{Name: a.Name, Type: orApp(a.Kind), Image: a.Image,
 		CPULimit: a.CPULimit, MemoryMB: a.MemoryMB, Command: a.Command, Ports: a.Ports, HTTPPort: a.HTTPPort}
@@ -159,6 +162,10 @@ func (s *Server) exportProjectHandler(w http.ResponseWriter, r *http.Request, u 
 		return
 	}
 	withEnv := r.URL.Query().Get("env") == "1"
+	if withEnv && u.Token != nil {
+		writeErr(w, 403, envExportSessionOnly)
+		return
+	}
 	if withEnv && !s.allow(w, r, u, id, store.LevelDeploy) {
 		return
 	}
@@ -176,6 +183,10 @@ func (s *Server) exportProjectHandler(w http.ResponseWriter, r *http.Request, u 
 
 func (s *Server) exportAppHandler(w http.ResponseWriter, r *http.Request, u *store.User) {
 	withEnv := r.URL.Query().Get("env") == "1"
+	if withEnv && u.Token != nil {
+		writeErr(w, 403, envExportSessionOnly)
+		return
+	}
 	need := store.LevelView
 	if withEnv {
 		need = store.LevelDeploy
