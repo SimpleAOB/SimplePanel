@@ -21,6 +21,7 @@ import (
 	"github.com/SimpleAOB/SimplePanel/internal/deploy"
 	"github.com/SimpleAOB/SimplePanel/internal/docker"
 	"github.com/SimpleAOB/SimplePanel/internal/gitprovider"
+	"github.com/SimpleAOB/SimplePanel/internal/logship"
 	"github.com/SimpleAOB/SimplePanel/internal/monitor"
 	"github.com/SimpleAOB/SimplePanel/internal/notify"
 	"github.com/SimpleAOB/SimplePanel/internal/publicproxy"
@@ -136,9 +137,20 @@ func run(log *slog.Logger) error {
 		}
 		return gits.CloneToken(ctx, p, app.GitRepo)
 	}
+	// Log shipping: the panel follows the logs of the services that log
+	// destinations want and sends them out (nothing runs without one).
+	ships := logship.New(st, dc, log)
+	ships.Start(ctx)
+	srv.UseLogShipping(ships)
+	crons.OnFinish = func(app *store.App, job *store.CronJob, output string) {
+		ships.ShipText(app, "cron", job.Name, output)
+	}
 	dm.OnCommit = srv.GitOnCommit
 	dm.OnDeploy = func(app *store.App, d *store.Deployment) {
 		srv.GitOnDeploy(app, d)
+		if full, err := st.Deployment(context.Background(), d.ID); err == nil {
+			ships.ShipText(app, "build", "", full.Log) // secrets are already masked
+		}
 		if ev, ok := api.PreviewEvent(app, d, srv.PreviewURL(app)); ok {
 			notifier.Send(ev)
 			return

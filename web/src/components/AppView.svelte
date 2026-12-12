@@ -21,6 +21,7 @@
   import CronJobs from './CronJobs.svelte';
   import QueryView from './QueryView.svelte';
   import PublicAccess from './PublicAccess.svelte';
+  import LogShipCard from './LogShipCard.svelte';
 
   let exporting = $state(false);
 
@@ -852,6 +853,8 @@
           {#if canDeploy}<button class="btn" name="action" value="save" disabled={!!busy}>Save</button> <button class="btn primary" name="action" value="deploy" disabled={!!busy}>Save and deploy</button>{:else}<span class="faint">Your role can view these settings but not change them.</span>{/if}
         </div>
       </form>
+
+      <LogShipCard appId={detail.app.id} />
 
       <section class="card">
         <h3>Export</h3>
