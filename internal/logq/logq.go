@@ -82,7 +82,7 @@ type Query struct {
 	After    Cursor    // only lines after this (a Newest cursor)
 	Since    time.Time // only lines at or after this time
 	Until    time.Time // only lines before this time
-	Search   *regexp.Regexp
+	Search   Matcher
 	Level    string // "", "all", "error", "warn" (warnings and errors) or "no-debug"
 }
 
@@ -116,19 +116,40 @@ func ValidLevel(s string) bool {
 	return false
 }
 
+// Matcher tells whether a line's text matches a search.
+type Matcher interface{ MatchString(string) bool }
+
+// literal is a plain-text search. Case-insensitive search lower-cases the
+// line, which is several times faster than a (?i) regular expression.
+type literal struct {
+	s    string
+	fold bool
+}
+
+func (l literal) MatchString(text string) bool {
+	if l.fold {
+		return strings.Contains(strings.ToLower(text), l.s)
+	}
+	return strings.Contains(text, l.s)
+}
+
 // Compile builds a search matcher. Plain text matches literally; regex
 // uses Go's RE2 syntax. Matching ignores case unless caseSensitive.
-func Compile(search string, regex, caseSensitive bool) (*regexp.Regexp, error) {
+// An empty search returns nil.
+func Compile(search string, regex, caseSensitive bool) (Matcher, error) {
 	if search == "" {
 		return nil, nil
 	}
 	if len(search) > 1000 {
 		return nil, errors.New("search is too long")
 	}
-	p := search
 	if !regex {
-		p = regexp.QuoteMeta(search)
+		if !caseSensitive {
+			return literal{strings.ToLower(search), true}, nil
+		}
+		return literal{search, false}, nil
 	}
+	p := search
 	if !caseSensitive {
 		p = "(?i)" + p
 	}
@@ -325,14 +346,33 @@ var (
 	reDebug = regexp.MustCompile(`(?i:\[(?:debug|trace)\])|\b(?:DEBUG|TRACE)\b|\blevel[=:]"?(?:debug|trace)|"level":\s*"(?:debug|trace)"`)
 )
 
+// Words one of which every match of the patterns above contains, in lower
+// case. Go's regexp is slow on these patterns (about 25 µs a line), so a
+// line is only matched against one after a cheap check for its words.
+var (
+	keysError = []string{"err", "fatal", "crit", "panic", "emerg", "alert", "severe", "traceback", "unhandled", "exception"}
+	keysWarn  = []string{"warn"}
+	keysDebug = []string{"debug", "trace"}
+)
+
+func hasAny(lower string, keys []string) bool {
+	for _, k := range keys {
+		if strings.Contains(lower, k) {
+			return true
+		}
+	}
+	return false
+}
+
 // LevelOf returns "error", "warn", "debug" or "" for a line's text.
 func LevelOf(text string) string {
+	lower := strings.ToLower(text)
 	switch {
-	case reError.MatchString(text):
+	case hasAny(lower, keysError) && reError.MatchString(text):
 		return "error"
-	case reWarn.MatchString(text):
+	case hasAny(lower, keysWarn) && reWarn.MatchString(text):
 		return "warn"
-	case reDebug.MatchString(text):
+	case hasAny(lower, keysDebug) && reDebug.MatchString(text):
 		return "debug"
 	}
 	return ""
@@ -393,7 +433,11 @@ func Read(ctx context.Context, fetch Fetch, q Query) (Page, error) {
 		if s := q.After.TS.Unix(); s > since {
 			since = s
 		}
-		text, err := fetch(ctx, ScanLines, since)
+		// Docker reads a tail backwards from the end, so a small one is
+		// cheap; asking for ScanLines here made every 2 s poll read 20,000
+		// lines. More new lines than this between polls means a busy app,
+		// and the page shows the newest of them.
+		text, err := fetch(ctx, max(2*limit, 1000), since)
 		if err != nil && text == "" {
 			return Page{}, err
 		}
@@ -424,6 +468,8 @@ func Read(ctx context.Context, fetch Fetch, q Query) (Page, error) {
 			}
 			return p, nil
 		}
-		tail *= 4
+		// Straight to the most that's searched: each read starts again
+		// from the end, so growing in small steps reads lines twice.
+		tail = ScanLines
 	}
 }

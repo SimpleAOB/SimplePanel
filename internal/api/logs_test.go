@@ -40,6 +40,12 @@ func (f *fakeLogs) handler(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("OK"))
 	case p == "/version":
 		w.Write([]byte(`{"ApiVersion":"1.45"}`))
+	case p == "/tasks":
+		// One running container and one that stopped (whose output isn't live).
+		w.Write([]byte(`[{"ID":"t-old","DesiredState":"shutdown","CreatedAt":"2026-12-01T09:00:00Z","Status":{"State":"shutdown"}},` +
+			`{"ID":"t-web","DesiredState":"running","CreatedAt":"2026-12-01T10:00:00Z","Status":{"State":"running"}}]`))
+	case p == "/tasks/t-old/logs":
+		w.Write([]byte("must not be read"))
 	case strings.HasSuffix(p, "/logs"):
 		q := r.URL.Query()
 		f.tails = append(f.tails, q.Get("tail"))
