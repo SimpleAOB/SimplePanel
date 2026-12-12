@@ -67,7 +67,8 @@ Example: `curl -fsSL … | sudo ACME_EMAIL=you@example.com sh`
 - **Deploy webhooks** for CI/CD (see below).
 - **Export and import as JSON**: copy or download a whole project or a
   single service, then paste it into any SimplePanel to recreate it.
-- **Logs**: live app logs and build logs in a resizable side panel, with search, error and warning highlighting, and downloads. Every container start (a deploy, a restart, a crash) keeps its own logs, so you can read what a previous run printed after it's gone.
+- **Logs**: live app logs and build logs in a resizable side panel, loaded a page at a time (scroll up for older lines), with server-side search over the whole log, error and warning highlighting, and downloads. Every container start (a deploy, a restart, a crash) keeps its own logs, so you can read what a previous run printed after it's gone.
+  Logs are kept by size, not by age: each container's live output rotates at 30 MB, a stopped launch keeps its last 1 MB (newest 30 launches per service), each build log keeps its first 64 KB and last 448 KB (newest 50 deployments), and each cron run keeps its last 64 KB (newest 50 runs).
 - **Connect an AI (MCP)**: a built-in MCP server lets assistants such as
   Claude Code check on apps, read logs, change settings and deploy (see
   below).
@@ -196,6 +197,11 @@ Each token has an access level, and the AI only sees the tools it allows:
 | Read-only | list projects, service details, logs, deployments and build logs, export, database queries (see below) |
 | Manage    | + create projects, apps and databases, change settings and env vars, domains, deploy, restart/stop/start, import |
 | Full      | + delete services and projects, restore backups over current data |
+
+Log tools (`get_logs`, `get_deployment`, `get_cron_runs`) return one page
+at a time (100 lines by default) with a cursor for the page before, and can
+filter by text or regex (`search`), `level` (errors, warnings) and time
+(`since`, `until`), so a long log doesn't fill the AI's context.
 
 A token belongs to the user who created it and can never do more than that
 user's role allows. v0.2 adds tools for metrics (`get_metrics`) and backups

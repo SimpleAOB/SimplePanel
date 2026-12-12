@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/SimpleAOB/SimplePanel/internal/deploy"
 	"github.com/SimpleAOB/SimplePanel/internal/docker"
 	"github.com/SimpleAOB/SimplePanel/internal/gitprovider"
+	"github.com/SimpleAOB/SimplePanel/internal/logq"
 	"github.com/SimpleAOB/SimplePanel/internal/store"
 )
 
@@ -936,6 +938,10 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, u *store.User) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	if !download {
+		s.appLogsPage(ctx, w, a, q, tail, since)
+		return
+	}
 	var (
 		logs string
 		err  error
@@ -965,18 +971,78 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, u *store.User) 
 		writeErr(w, 502, err.Error())
 		return
 	}
-	if download {
-		name := a.ProjectName + "-" + a.Name
-		if run != nil {
-			name += fmt.Sprintf("-launch-%d", run.Number)
-		}
-		name += "-" + time.Now().UTC().Format("20060102-150405") + ".log"
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-		_, _ = w.Write([]byte(logs))
+	name := a.ProjectName + "-" + a.Name
+	if run != nil {
+		name += fmt.Sprintf("-launch-%d", run.Number)
+	}
+	name += "-" + time.Now().UTC().Format("20060102-150405") + ".log"
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	_, _ = w.Write([]byte(logs))
+}
+
+// logQuery reads the paging and search parameters shared by the log
+// endpoints: before / after (cursors from an earlier page), q (search),
+// regex=1, case=1, level (error, warn, no-debug) and until (Unix seconds).
+func logQuery(v url.Values, limit int, since int64) (logq.Query, error) {
+	q := logq.Query{Limit: limit, MaxBytes: 4 << 20}
+	var err error
+	if q.Before, err = logq.ParseCursor(v.Get("before")); err != nil {
+		return q, err
+	}
+	if q.After, err = logq.ParseCursor(v.Get("after")); err != nil {
+		return q, err
+	}
+	if since > 0 {
+		q.Since = time.Unix(since, 0)
+	}
+	if u, _ := strconv.ParseInt(v.Get("until"), 10, 64); u > 0 {
+		q.Until = time.Unix(u, 0)
+	}
+	q.Level = v.Get("level")
+	if !logq.ValidLevel(q.Level) {
+		return q, errors.New("level must be error, warn or no-debug")
+	}
+	q.Search, err = logq.Compile(v.Get("q"), v.Get("regex") == "1", v.Get("case") == "1")
+	return q, err
+}
+
+// appLogsPage answers a logs request with one page of lines and the
+// cursors for the page before it and for polling new lines.
+func (s *Server) appLogsPage(ctx context.Context, w http.ResponseWriter, a *store.App, v url.Values, tail int, since int64) {
+	q, err := logQuery(v, tail, since)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]string{"logs": logs})
+	var page logq.Page
+	if rv := v.Get("run"); rv != "" {
+		n, perr := strconv.ParseInt(rv, 10, 64)
+		if perr != nil || n <= 0 {
+			writeErr(w, 400, "bad run")
+			return
+		}
+		run, err := s.store.AppRun(ctx, a.ID, n)
+		if err != nil {
+			s.storeErr(w, err)
+			return
+		}
+		page, err = s.deploy.RunLogsPage(ctx, run, q)
+		if err != nil {
+			writeErr(w, 502, err.Error())
+			return
+		}
+	} else {
+		page, err = s.deploy.LogsPage(ctx, a, q)
+		if errors.Is(err, docker.ErrNotFound) {
+			page, err = logq.Page{}, nil
+		}
+		if err != nil {
+			writeErr(w, 502, err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, page)
 }
 
 // appRuns lists a service's launches (container starts), newest first.

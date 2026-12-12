@@ -117,21 +117,38 @@ func (m *Manager) Deploy(ctx context.Context, appID int64, trigger string) (*sto
 }
 
 // logBuf collects deployment output, masks secrets and periodically saves it.
+// A long log keeps its start (what was built) and its end (where it
+// failed), and drops the middle.
 type logBuf struct {
 	mu      sync.Mutex
-	buf     bytes.Buffer
+	head    bytes.Buffer
+	tail    []byte
+	cut     int // bytes dropped from the middle
 	secrets []string
 }
 
-const maxLog = 512 << 10
+const (
+	maxLog  = 512 << 10
+	logHead = 64 << 10
+	logTail = maxLog - logHead
+)
 
 func (l *logBuf) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.buf.Len() < maxLog {
-		l.buf.Write(p)
+	n := len(p)
+	if room := logHead - l.head.Len(); room > 0 {
+		k := min(room, len(p))
+		l.head.Write(p[:k])
+		p = p[k:]
 	}
-	return len(p), nil
+	l.tail = append(l.tail, p...)
+	if len(l.tail) > 2*logTail { // trim in batches, not on every write
+		drop := len(l.tail) - logTail
+		l.cut += drop
+		l.tail = append(l.tail[:0], l.tail[drop:]...)
+	}
+	return n, nil
 }
 
 func (l *logBuf) addSecret(s string) {
@@ -144,16 +161,29 @@ func (l *logBuf) Printf(format string, a ...any) { fmt.Fprintf(l, "==> "+format+
 
 func (l *logBuf) String() string {
 	l.mu.Lock()
-	s := l.buf.String()
+	head, tail, cut := l.head.String(), string(l.tail), l.cut
 	secrets := l.secrets
 	l.mu.Unlock()
+	if extra := len(tail) - logTail; extra > 0 {
+		tail, cut = tail[extra:], cut+extra
+	}
+	s := head + tail
+	if cut > 0 {
+		// Cut at line boundaries so no secret is split and left unmasked.
+		if i := strings.LastIndexByte(head, '\n'); i >= 0 {
+			cut += len(head) - i - 1
+			head = head[:i+1]
+		}
+		if i := strings.IndexByte(tail, '\n'); i >= 0 {
+			cut += i + 1
+			tail = tail[i+1:]
+		}
+		s = head + fmt.Sprintf("[... %d KB of output cut from the middle of this log ...]\n", (cut+1023)>>10) + tail
+	}
 	for _, sec := range secrets {
 		if sec != "" {
 			s = strings.ReplaceAll(s, sec, "********")
 		}
-	}
-	if len(s) >= maxLog {
-		s += "\n[log truncated]\n"
 	}
 	return s
 }
