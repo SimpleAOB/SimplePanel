@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -24,10 +26,51 @@ var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("simplepanel-dummy-passwor
 // attempts from many addresses would otherwise starve the apps.
 var bcryptSlots = make(chan struct{}, 2)
 
+// errBusy means too many password checks are waiting: the caller answers
+// "try again" instead of queueing without limit.
+var errBusy = errors.New("the server is busy checking other sign-ins, try again in a moment")
+
 func checkPassword(hash []byte, password string) bool {
-	bcryptSlots <- struct{}{}
+	ok, _ := checkPasswordWait(hash, password, time.Minute)
+	return ok
+}
+
+// checkPasswordWait is checkPassword that gives up with errBusy if no slot
+// frees up within wait.
+func checkPasswordWait(hash []byte, password string, wait time.Duration) (bool, error) {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case bcryptSlots <- struct{}{}:
+	case <-t.C:
+		return false, errBusy
+	}
 	defer func() { <-bcryptSlots }()
-	return bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil
+	return bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil, nil
+}
+
+// loginsInFlight allows one password check at a time per address, so
+// parallel requests can't run more guesses than the failure limit allows
+// or hog the shared bcrypt slots.
+var loginsInFlight = struct {
+	sync.Mutex
+	m map[string]bool
+}{m: map[string]bool{}}
+
+func startLogin(key string) bool {
+	loginsInFlight.Lock()
+	defer loginsInFlight.Unlock()
+	if loginsInFlight.m[key] {
+		return false
+	}
+	loginsInFlight.m[key] = true
+	return true
+}
+
+func endLogin(key string) {
+	loginsInFlight.Lock()
+	delete(loginsInFlight.m, key)
+	loginsInFlight.Unlock()
 }
 
 func validPassword(p string) error {
@@ -46,7 +89,7 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request, userID int64
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true, Secure: isHTTPS(r),
+		Name: cookieName(r), Value: tok, Path: "/", HttpOnly: true, Secure: isHTTPS(r),
 		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds()),
 	})
 	return nil
@@ -79,7 +122,7 @@ var sessionOnly = map[string]bool{
 // tokenUser authenticates an API token for the REST API. Tokens made for
 // AI assistants (without API access) only work on /mcp.
 func (s *Server) tokenUser(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
-	ip := clientIP(r)
+	ip := rateIP(r)
 	if s.mcpAuthLimit.Blocked(ip) {
 		writeErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return nil, false
@@ -111,7 +154,7 @@ func (s *Server) requireAuth(h func(http.ResponseWriter, *http.Request, *store.U
 				return
 			}
 		} else {
-			c, err := r.Cookie(sessionCookie)
+			c, err := r.Cookie(cookieName(r))
 			if err != nil || c.Value == "" {
 				writeErr(w, 401, "not signed in")
 				return
@@ -156,7 +199,7 @@ type credentials struct {
 func setupCode() string { return strings.TrimSpace(os.Getenv("SP_SETUP_CODE")) }
 
 func (s *Server) postSetup(w http.ResponseWriter, r *http.Request) {
-	if !s.loginLimit.Allow("setup:" + clientIP(r)) {
+	if !s.loginLimit.Allow("setup:" + rateIP(r)) {
 		writeErr(w, 429, "too many attempts, try again later")
 		return
 	}
@@ -204,8 +247,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	// server-wide limit: one would let anyone lock the owner out by
 	// guessing from a few addresses. bcrypt's CPU cost is bounded by
 	// checkPassword instead.
-	ip := clientIP(r)
-	if s.loginFails.Blocked("login:" + ip) {
+	ip := rateIP(r)
+	key := "login:" + ip
+	if s.loginFails.Blocked(key) {
 		writeErr(w, 429, "too many failed attempts, try again in a few minutes")
 		return
 	}
@@ -213,21 +257,41 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &c) {
 		return
 	}
-	fail := func() {
-		s.loginFails.Allow("login:" + ip)
-		s.log.Warn("failed login", "ip", ip)
-		writeErr(w, 401, "wrong username or password")
+	if !startLogin(key) {
+		writeErr(w, 429, "another sign-in from your address is still being checked; try again in a moment")
+		return
+	}
+	defer endLogin(key)
+	// Count the attempt before checking the password, so the limit holds
+	// however requests are timed; a correct password takes it back.
+	if !s.loginFails.Allow(key) {
+		writeErr(w, 429, "too many failed attempts, try again in a few minutes")
+		return
+	}
+	check := func(hash []byte) bool {
+		ok, err := checkPasswordWait(hash, c.Password, 10*time.Second)
+		if errors.Is(err, errBusy) {
+			s.loginFails.Undo(key)
+			writeErr(w, 503, err.Error())
+			return false
+		}
+		if !ok {
+			s.log.Warn("failed login", "ip", clientIP(r))
+			writeErr(w, 401, "wrong username or password")
+		}
+		return ok
 	}
 	u, hash, err := s.store.UserByName(r.Context(), strings.TrimSpace(strings.ToLower(c.Username)))
 	if err != nil || hash == "" { // unknown, or invited and hasn't set a password yet
-		checkPassword(dummyHash, c.Password)
-		fail()
+		if check(dummyHash) {
+			writeErr(w, 401, "wrong username or password")
+		}
 		return
 	}
-	if !checkPassword([]byte(hash), c.Password) {
-		fail()
+	if !check([]byte(hash)) {
 		return
 	}
+	s.loginFails.Undo(key)
 	if err := s.setSession(w, r, u.ID); err != nil {
 		s.storeErr(w, err)
 		return
@@ -237,10 +301,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *store.User) {
 	// Logged out sessions only; API tokens are refused before getting here.
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(cookieName(r)); err == nil {
 		_ = s.store.DeleteSession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -260,7 +324,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u *store
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if !s.loginLimit.Allow("pw:" + clientIP(r)) {
+	if !s.loginLimit.Allow("pw:" + rateIP(r)) {
 		writeErr(w, 429, "too many attempts, try again later")
 		return
 	}
@@ -287,7 +351,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u *store
 		return
 	}
 	// Sign out every other session.
-	c, _ := r.Cookie(sessionCookie)
+	c, _ := r.Cookie(cookieName(r))
 	_ = s.store.DeleteUserSessions(r.Context(), u.ID, c.Value)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

@@ -309,8 +309,13 @@ func TestGitHubAppFlow(t *testing.T) {
 	if code, b := call(t, v.c, "PUT", u+"/apps/1", `{"source":"git","gitUrl":"https://github.example/acme/web.git","autoDeploy":false,"previews":true}`, true); code != 200 {
 		t.Fatalf("update: %d %s", code, b)
 	}
-	if code, b := v.hook(t, "push", push, "whsec"); code != 200 || !strings.Contains(b, "automatic deploys are off") {
+	// A new push (the same body again would be ignored as a replay).
+	push2 := strings.Replace(push, "0123456789abcdef", "fedcba9876543210", 1)
+	if code, b := v.hook(t, "push", push2, "whsec"); code != 200 || !strings.Contains(b, "automatic deploys are off") {
 		t.Fatalf("push with auto deploy off: %d %s", code, b)
+	}
+	if code, b := v.hook(t, "push", push2, "whsec"); code != 200 || !strings.Contains(b, "already received") {
+		t.Fatalf("replayed delivery: %d %s", code, b)
 	}
 	a, _ := v.st.App(t.Context(), 1)
 	if a.GitProviderID != 1 || a.GitRepo != "acme/web" {

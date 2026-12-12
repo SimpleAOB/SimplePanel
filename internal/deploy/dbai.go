@@ -19,6 +19,7 @@ package deploy
 import (
 	"context"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -289,6 +290,11 @@ func cleanQuery(q string) (string, error) {
 	if strings.ContainsRune(q, 0) {
 		return "", errors.New("query contains a NUL byte")
 	}
+	// psql runs a -c string that starts with a backslash as a client
+	// meta-command (\! runs a shell in the database container), so refuse it.
+	if strings.HasPrefix(q, "\\") {
+		return "", errors.New("backslash commands aren't SQL; write a SQL query instead")
+	}
 	return q, nil
 }
 
@@ -331,6 +337,10 @@ func (m *Manager) sqlQuery(ctx context.Context, app *store.App, user, password, 
 			"-U", user, "-d", vars[e.dbVar], "-c", sql},
 			[]string{"PGPASSWORD=" + password, fmt.Sprintf("PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=%d", timeout.Milliseconds())}, max)
 		if err != nil {
+			// A read-only user can lift its own statement_timeout, and the
+			// backend keeps running after the panel gives up on the exec:
+			// end any of this user's queries that outlived the time limit.
+			m.terminateSlowPG(app, user, timeout)
 			return nil, err
 		}
 		return parseCSVMax(out, maxRows)
@@ -339,8 +349,12 @@ func (m *Manager) sqlQuery(ctx context.Context, app *store.App, user, password, 
 		if e.Key == "mariadb" {
 			to = fmt.Sprintf("SET SESSION max_statement_time=%d;", int(timeout.Seconds()))
 		}
+		// The query goes to the server hex-encoded through PREPARE, so the
+		// mysql client never reads user text (its "system", "\\!" and
+		// "source" commands would run in the database container) and only a
+		// single statement can run (no "SET max_execution_time=0; ...").
 		out, err := m.execMax(ctx, app, []string{mysqlClient(e), "--batch", "--default-character-set=utf8mb4",
-			"-u", user, "-D", vars[e.dbVar], "-e", "SET SESSION TRANSACTION READ ONLY; " + to + "\n" + sql},
+			"-u", user, "-D", vars[e.dbVar], "-e", mysqlPrepared(to, sql)},
 			[]string{"MYSQL_PWD=" + password}, max)
 		if err != nil {
 			return nil, err
@@ -348,6 +362,28 @@ func (m *Manager) sqlQuery(ctx context.Context, app *store.App, user, password, 
 		return parseTSVMax(out, maxRows), nil
 	}
 	return nil, errors.New(e.Label + " doesn't run SQL")
+}
+
+// mysqlPrepared returns a client script that runs sql as one prepared
+// statement after the session setup in pre. The user's text appears only
+// as a hex literal, so the client can't interpret any of it.
+func mysqlPrepared(pre, sql string) string {
+	return "SET SESSION TRANSACTION READ ONLY; " + pre +
+		" SET @sp_q = CONVERT(0x" + hex.EncodeToString([]byte(sql)) + " USING utf8mb4);" +
+		" PREPARE sp_s FROM @sp_q; EXECUTE sp_s; DEALLOCATE PREPARE sp_s;"
+}
+
+// terminateSlowPG ends user's queries that have run longer than timeout.
+// It uses its own short context because the query's has usually expired.
+func (m *Manager) terminateSlowPG(app *store.App, user string, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	secs := int(timeout.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	_, _ = m.adminExec(ctx, app, fmt.Sprintf(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+WHERE usename = '%s' AND state <> 'idle' AND now() - query_start > interval '%d seconds';`, user, secs))
 }
 
 // explainSQL asks the database for q's plan instead of its rows.

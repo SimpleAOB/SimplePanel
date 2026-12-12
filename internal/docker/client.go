@@ -289,6 +289,20 @@ func (c *Client) ImageDigestRef(ctx context.Context, ref string) (string, error)
 	return ref, nil
 }
 
+// ImageID returns the local image ID ("sha256:...") that ref names.
+func (c *Client) ImageID(ctx context.Context, ref string) (string, error) {
+	var img struct {
+		ID string `json:"Id"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil, nil, &img); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(img.ID, "sha256:") {
+		return "", fmt.Errorf("unexpected image ID %q for %s", img.ID, ref)
+	}
+	return img.ID, nil
+}
+
 // BuildOptions configures an image build.
 type BuildOptions struct {
 	Tag        string

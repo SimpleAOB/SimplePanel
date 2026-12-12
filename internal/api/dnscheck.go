@@ -175,14 +175,20 @@ func checkDomain(ctx context.Context, host string, wantHTTPS bool) DomainCheck {
 }
 
 // dnsCheck checks that a host name reaches this server, and its HTTPS.
-func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request, _ *store.User) {
+func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request, u *store.User) {
+	// The check connects to whatever the name resolves to, so only users
+	// who can add domains may run it.
+	if u.Role == store.RoleViewer || (u.Scope != "" && store.ScopeRank(u.Scope) < store.ScopeRank(store.ScopeManage)) {
+		writeErr(w, 403, "your role can't check domains")
+		return
+	}
 	host := deploy.CleanHost(r.URL.Query().Get("host"))
 	if err := deploy.ValidHost(host); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	c := checkDomain(r.Context(), host, r.URL.Query().Get("https") != "0")
-	if c.ServerIP != "" {
+	if c.ServerIP != "" && u.IsAdmin() {
 		_ = s.store.SetSetting(r.Context(), "server_ip", c.ServerIP)
 	}
 	writeJSON(w, 200, c)

@@ -88,7 +88,7 @@ func (s *Server) exportService(r *http.Request, a *store.App, withEnv bool) (exp
 	}
 	if a.IsDatabase() {
 		e := deploy.EngineByKey(a.Kind)
-		if e != nil {
+		if e != nil && withEnv { // like apps' variables, only with env
 			if extra := strings.TrimSpace(e.StripCredentials(a.Env)); extra != "" {
 				es.Env = &extra
 			}
@@ -433,6 +433,12 @@ func (s *Server) importHandler(w http.ResponseWriter, r *http.Request, u *store.
 	}
 
 	// 2. Create.
+	for _, ps := range plans {
+		if msg := s.portsTaken(ctx, u, ps.app, nil); msg != "" {
+			writeErr(w, 409, ps.app.Name+": "+msg)
+			return
+		}
+	}
 	if project == nil {
 		project, err = s.store.CreateProject(ctx, newName)
 		if errors.Is(err, store.ErrConflict) {
@@ -470,6 +476,10 @@ func (s *Server) importHandler(w http.ResponseWriter, r *http.Request, u *store.
 				continue
 			}
 			d.AppID = ps.app.ID
+			if msg := s.hostElsewhere(ctx, u, ps.app, d.Host); msg != "" {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %s, so it was skipped", ps.app.Name, msg))
+				continue
+			}
 			if err := s.store.CreateDomain(ctx, &d); err != nil {
 				if errors.Is(err, store.ErrConflict) {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("%s: domain %s is already used by another app and was skipped", ps.app.Name, d.Label()))

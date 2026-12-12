@@ -373,6 +373,19 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// rateIP is the client address used as a rate-limit key: IPv6 addresses
+// count per /64, since one host usually has a whole /64 to pick from.
+func rateIP(r *http.Request) string {
+	ip := net.ParseIP(clientIP(r))
+	if ip == nil {
+		return clientIP(r)
+	}
+	if ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	}
+	return ip.String()
+}
+
 // proxies caches the addresses of Traefik's containers. Only they (and
 // this server itself) may say who the visitor is with X-Forwarded-For;
 // any other container on the private network could otherwise pretend to
@@ -429,6 +442,17 @@ func refreshProxies() {
 	proxies.resolved = true
 }
 
+// cookieName is the session cookie's name. Over HTTPS it carries the
+// __Host- prefix, so apps on sibling subdomains (an automatic subdomain or
+// a preview next to the panel's domain) can't plant a session cookie for
+// the panel: browsers only accept such a cookie from the panel's own host.
+func cookieName(r *http.Request) string {
+	if isHTTPS(r) {
+		return "__Host-" + sessionCookie
+	}
+	return sessionCookie
+}
+
 func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 }
@@ -456,6 +480,15 @@ func (l *limiter) Blocked(key string) bool {
 	defer l.mu.Unlock()
 	w, ok := l.hits[key]
 	return ok && time.Since(w.start) <= l.window && w.n >= l.max
+}
+
+// Undo takes back one hit counted by Allow (a sign-in that succeeded).
+func (l *limiter) Undo(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w, ok := l.hits[key]; ok && w.n > 0 {
+		w.n--
+	}
 }
 
 func (l *limiter) Allow(key string) bool {

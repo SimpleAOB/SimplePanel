@@ -319,6 +319,11 @@ func (s *Store) UseInvite(ctx context.Context, token, hash string) (*User, error
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, uid); err != nil {
 		return nil, err
 	}
+	// A reset link is account recovery: whoever had the account may have
+	// made API tokens, so they stop working too.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE user_id=?`, uid); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}

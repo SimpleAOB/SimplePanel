@@ -215,6 +215,12 @@ func (s *Server) recordActivity(r *http.Request, u *store.User, target string, c
 	if !ok {
 		return
 	}
+	if (code == http.StatusForbidden || code == http.StatusNotFound) && r.PathValue("id") != "" {
+		// The target was looked up before the handler checked access:
+		// don't let a refused request record (and so reveal) the name of
+		// something the user may not see.
+		target = "#" + r.PathValue("id")
+	}
 	ctx := context.WithoutCancel(r.Context())
 	e := &store.AuditEntry{Source: "ui", UserID: &u.ID, Username: u.Username, Action: action, Target: target, OK: code < 400}
 	if u.Token != nil {

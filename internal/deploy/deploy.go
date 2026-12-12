@@ -222,8 +222,19 @@ func (m *Manager) run(appID, depID int64) {
 		if err != nil {
 			return err
 		}
+		specImage := image
+		if app.Source == "git" {
+			// Run the build by its image ID, not its tag. Swarm tries to
+			// pull a tag every time a task starts, and simplepanel/<name>
+			// is a Docker Hub name: whoever registered that namespace
+			// could otherwise get their image run instead of the build.
+			// Swarm never pulls an image ID.
+			if specImage, err = m.docker.ImageID(ctx, image); err != nil {
+				return fmt.Errorf("finding the built image: %w", err)
+			}
+		}
 		m.detectPort(ctx, app, image, lb)
-		if err := m.applyService(ctx, app, image, auth, lb); err != nil {
+		if err := m.applyService(ctx, app, specImage, auth, lb); err != nil {
 			return err
 		}
 		return m.SyncProxy(ctx)
@@ -390,6 +401,9 @@ func (m *Manager) buildRegistries(ctx context.Context) ([]docker.RegistryAuth, e
 }
 
 func (m *Manager) pullImage(ctx context.Context, app *store.App, auth *docker.RegistryAuth, lb *logBuf) (string, error) {
+	if err := ValidImage(app.Image); err != nil {
+		return "", fmt.Errorf("image %s: %w", app.Image, err)
+	}
 	if auth != nil {
 		lb.Printf("Pulling %s (signed in to %s as %s)", app.Image, auth.Server, auth.Username)
 	} else {
@@ -1071,7 +1085,34 @@ func (m *Manager) SyncProxy(ctx context.Context) error {
 	var rs []proxy.Route
 	taken := map[string]bool{}
 	firstPort := map[int64]int{}
+	panelHost, _ := m.store.Setting(ctx, "panel_domain")
+	base, _ := m.store.Setting(ctx, "wildcard_domain")
+	var apps []store.App
+	// autoOwner maps each automatic subdomain to its app. The first app
+	// keeps a host that two apps' names produce ("a-b"+"c", "a"+"b-c").
+	autoOwner := map[string]*store.App{}
+	projectOf := map[int64]int64{}
+	if base != "" {
+		if apps, err = m.store.Apps(ctx, 0); err != nil {
+			return err
+		}
+		for i := range apps {
+			a := &apps[i]
+			projectOf[a.ID] = a.ProjectID
+			if h := AutoHost(a, base); h != "" && autoOwner[h] == nil {
+				autoOwner[h] = a
+			}
+		}
+	}
 	for _, r := range routes {
+		if r.Host == panelHost {
+			continue // the panel's own domain always goes to the panel
+		}
+		if o := autoOwner[r.Host]; o != nil && projectOf[r.AppID] != o.ProjectID {
+			// An app's automatic subdomain can't be taken over by a
+			// domain of another project.
+			continue
+		}
 		rs = append(rs, proxy.Route{Key: fmt.Sprintf("d%d", r.ID), Host: r.Host, Path: r.Path, StripPath: r.StripPath,
 			Service: r.Service, Port: r.Port, HTTPS: r.HTTPS})
 		if r.Path == "" {
@@ -1082,7 +1123,6 @@ func (m *Manager) SyncProxy(ctx context.Context) error {
 			firstPort[r.AppID] = r.Port
 		}
 	}
-	panelHost, _ := m.store.Setting(ctx, "panel_domain")
 	if m.cfg.PanelSvc != "" {
 		// Lets the panel check that a domain's DNS points at this server.
 		rs = append(rs, proxy.Route{Key: "check", Path: CheckPath, Service: m.cfg.PanelSvc, Port: m.cfg.PanelPort})
@@ -1091,26 +1131,20 @@ func (m *Manager) SyncProxy(ctx context.Context) error {
 		rs = append(rs, proxy.Route{Key: "panel", Host: panelHost, Service: m.cfg.PanelSvc, Port: m.cfg.PanelPort, HTTPS: true})
 		taken[panelHost] = true
 	}
-	if base, _ := m.store.Setting(ctx, "wildcard_domain"); base != "" {
-		apps, err := m.store.Apps(ctx, 0)
-		if err != nil {
-			return err
+	for i := range apps {
+		a := &apps[i]
+		host := AutoHost(a, base)
+		if host == "" || taken[host] || autoOwner[host] != a {
+			continue
 		}
-		for i := range apps {
-			a := &apps[i]
-			host := AutoHost(a, base)
-			if host == "" || taken[host] {
-				continue
-			}
-			port := a.HTTPPort
-			if port == 0 {
-				port = firstPort[a.ID]
-			}
-			if port == 0 {
-				port = a.RoutePort(0)
-			}
-			rs = append(rs, proxy.Route{Key: fmt.Sprintf("a%d", a.ID), Host: host, Service: a.ServiceName(), Port: port, HTTPS: true})
+		port := a.HTTPPort
+		if port == 0 {
+			port = firstPort[a.ID]
 		}
+		if port == 0 {
+			port = a.RoutePort(0)
+		}
+		rs = append(rs, proxy.Route{Key: fmt.Sprintf("a%d", a.ID), Host: host, Service: a.ServiceName(), Port: port, HTTPS: true})
 	}
 	return proxy.Write(m.cfg.ProxyDir, rs)
 }
@@ -1200,7 +1234,15 @@ func isAuthError(err error) bool {
 // build itself, such as rate limits or an unreachable registry.
 func isRegistryPullError(err error) bool {
 	msg := err.Error()
-	for _, s := range []string{"Too Many Requests", "toomanyrequests", "failed to resolve reference", "pull access denied", "i/o timeout", "no such host"} {
+	// An image the registry doesn't have is not worth a retry with local
+	// images: that would let a Dockerfile use images of other projects on
+	// this server (FROM simplepanel/<other>_<app>, or an image ID prefix).
+	for _, s := range []string{"pull access denied", "repository does not exist", "not found", "manifest unknown"} {
+		if strings.Contains(msg, s) {
+			return false
+		}
+	}
+	for _, s := range []string{"Too Many Requests", "toomanyrequests", "failed to resolve reference", "i/o timeout", "no such host"} {
 		if strings.Contains(msg, s) {
 			return true
 		}
