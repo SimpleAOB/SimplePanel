@@ -155,3 +155,31 @@
   --sp-syn-ident: #8a6200;
   --sp-syn-selection: rgba(70, 84, 240, 0.22);
 }
+
+/* Server banner strip (Settings → General). Each colour carries its own
+ * text colour, checked for at least 5:1 contrast, so the strip reads the
+ * same on the dark and light panel. */
+:root {
+  --sp-strip-red: #c4262e;
+  --sp-strip-red-text: #ffffff;
+  --sp-strip-orange: #f08a24;
+  --sp-strip-orange-text: #1f1300;
+  --sp-strip-yellow: #f5c630;
+  --sp-strip-yellow-text: #1f1800;
+  --sp-strip-green: #1a7f45;
+  --sp-strip-green-text: #ffffff;
+  --sp-strip-blue: #2563c9;
+  --sp-strip-blue-text: #ffffff;
+  --sp-strip-purple: #7c4ddb;
+  --sp-strip-purple-text: #ffffff;
+  --sp-strip-gray: #575b66;
+  --sp-strip-gray-text: #ffffff;
+  --sp-strip-edge: rgba(0, 0, 0, 0.35);
+  --sp-strip-height-slim: 6px;
+}
+:root[data-theme='light'] {
+  /* Deeper yellow and orange so the strip stands out from white. */
+  --sp-strip-orange: #e67a10;
+  --sp-strip-yellow: #eab308;
+  --sp-strip-edge: rgba(0, 0, 0, 0.18);
+}

@@ -3,6 +3,7 @@
   import { ui, data, go, setAdvanced, appIcon, isAdmin, projectLevel, LEVEL, roleLabels } from '../lib/state.svelte.js';
   import { settingsSections } from '../lib/settings.js';
   import Icon from './Icon.svelte';
+  import { brand } from '../lib/branding.svelte.js';
 
   let project = $derived(data.projects.find((p) => p.id === ui.route.projectId));
   let all = $derived(data.appsFor === ui.route.projectId ? data.apps : []);
@@ -24,7 +25,7 @@
 
 <aside class="sidebar">
   <header>
-    <h2 class="title">{project ? project.name : ui.route.view === 'settings' ? 'Settings' : 'SimplePanel'}</h2>
+    <h2 class="title">{project ? project.name : ui.route.view === 'settings' ? 'Settings' : brand.name || 'SimplePanel'}</h2>
   </header>
 
   <div class="scroll">

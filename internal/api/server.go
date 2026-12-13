@@ -127,6 +127,8 @@ func (s *Server) Handler() http.Handler {
 	a("POST /api/cleanup/run", s.runCleanup)
 	a("GET /api/docker", func(w http.ResponseWriter, r *http.Request, _ *store.User) { writeJSON(w, 200, s.docker.Health()) })
 	a("PUT /api/settings", s.putSettings)
+	a("GET /api/branding", s.getBranding)
+	a("PUT /api/branding", s.putBranding)
 	a("GET /api/tokens", s.listTokens)
 	a("POST /api/tokens", s.createToken)
 	a("DELETE /api/tokens/{id}", s.deleteToken)

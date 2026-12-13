@@ -1,6 +1,7 @@
 <script>
   import { api } from '../lib/api.js';
   import Logo from './Logo.svelte';
+  import { brand } from '../lib/branding.svelte.js';
 
   let { mode, ondone, needsCode = false } = $props();
   let code = $state('');
@@ -32,7 +33,10 @@
 
 <div class="wrap">
   <form class="card box" onsubmit={submit}>
-    <div class="brand"><Logo size={40} /><h1>SimplePanel</h1></div>
+    <div class="brand">
+      <Logo size={40} />
+      {#if brand.name}<div class="named"><h1>{brand.name}</h1><small class="faint">SimplePanel</small></div>{:else}<h1>SimplePanel</h1>{/if}
+    </div>
     {#if mode === 'setup'}
       <p class="muted">Welcome! Create the admin account to claim this server.</p>
       {#if needsCode}
@@ -87,5 +91,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-space-3);
+  }
+  .named {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 </style>

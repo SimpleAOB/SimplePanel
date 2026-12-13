@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from '../../lib/api.js';
   import Updates from './Updates.svelte';
+  import Branding from './Branding.svelte';
   import DomainStatus from '../DomainStatus.svelte';
 
   let panelDomain = $state('');
@@ -86,6 +87,8 @@
     }
   }
 </script>
+
+<Branding />
 
 <Updates />
 
