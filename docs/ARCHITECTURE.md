@@ -94,7 +94,7 @@ public address like any other client.
   until the app listens. So apps with a domain get a readiness check
   (`internal/deploy/health.go`): the image's own `HEALTHCHECK` if it has one,
   otherwise `cmd/spprobe`, a small static binary that checks the domain
-  ports accept connections (or, in advanced settings, that a health URL
+  ports (for apps without a domain, the image's EXPOSE port) accept connections (or, in advanced settings, that a health URL
   answers 2xx/3xx). The panel copies it into the `simplepanel-probe` volume
   with a helper container and mounts that read-only at `/.simplepanel` in
   app containers, so it works in images with no shell or curl. Traefik

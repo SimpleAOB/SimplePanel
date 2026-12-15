@@ -217,7 +217,7 @@
             <option value="off">Off: as soon as the container starts</option>
           </select>
           <small>
-            {#if value.healthCheck === 'auto'}Uses the image's own health check if it has one. Otherwise waits until the app accepts connections on its domain's port.
+            {#if value.healthCheck === 'auto'}Uses the image's own health check if it has one. Otherwise waits until the app accepts connections on its domain's port (or, with no domain, the port its image declares).
             {:else if value.healthCheck === 'http'}Waits until this path answers with a 2xx or 3xx status. After that it is checked every 30 s, and the app restarts if it stops answering for about 90 s.
             {:else}Visitors may get errors while a new version starts. Only for apps that can't be checked.{/if}
           </small>

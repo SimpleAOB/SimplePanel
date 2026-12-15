@@ -726,7 +726,7 @@
             </li>
           {/each}
         </ul>
-        {#if detail.readiness && (detail.domains.length || detail.autoHost || detail.app.healthCheck)}
+        {#if detail.readiness && (detail.domains.length || detail.autoHost || detail.app.healthCheck || detail.app.imagePort)}
           <div class="handover" class:off={detail.app.healthCheck === 'off'}>
             <Icon name="refresh" size={16} />
             <span>

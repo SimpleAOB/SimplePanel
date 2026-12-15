@@ -152,9 +152,15 @@ func (m *Manager) healthPlan(ctx context.Context, app *store.App, image string) 
 		plan.Summary = "Traffic moves to a new version once the image's own health check passes."
 		return plan
 	}
+	internal := false
 	if len(ports) == 0 {
-		plan.Summary = "No domain, so no traffic to hand over: a new version replaces the old one once it starts."
-		return plan
+		if app.ImagePort == 0 {
+			plan.Summary = "No domain and no declared port, so no traffic to hand over: a new version replaces the old one once it starts."
+			return plan
+		}
+		// No domain, but the image declares a port: other apps in the
+		// project may call it over the internal address.
+		ports, internal = []int{app.ImagePort}, true
 	}
 	args := []string{"tcp"}
 	list := make([]string, len(ports))
@@ -169,6 +175,9 @@ func (m *Manager) healthPlan(ctx context.Context, app *store.App, image string) 
 		word = "ports"
 	}
 	plan.Summary = fmt.Sprintf("Traffic moves to a new version once it accepts connections on %s %s.", word, strings.Join(list, ", "))
+	if internal {
+		plan.Summary = fmt.Sprintf("Requests from other apps move to a new version once it accepts connections on port %d (the port its image declares).", app.ImagePort)
+	}
 	return plan
 }
 

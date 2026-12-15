@@ -58,9 +58,15 @@ func TestHealthPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// No domain: nothing to hand over, so no check.
-	if plan := m.healthPlan(ctx, app, "api:1"); plan.Check != nil || plan.Mount {
-		t.Fatalf("app without domains got a check: %+v", plan)
+	// No domain: an internal API waits for the port its image declares...
+	if plan := m.healthPlan(ctx, app, "api:1"); plan.Check == nil || !slices.Equal(plan.Check.Test, []string{"CMD", probePath, "tcp", "3000"}) {
+		t.Fatalf("internal app: %+v", plan)
+	}
+	// ...and a worker with no declared port gets no check.
+	worker := *app
+	worker.ImagePort = 0
+	if plan := m.healthPlan(ctx, &worker, "api:1"); plan.Check != nil || plan.Mount {
+		t.Fatalf("worker got a check: %+v", plan)
 	}
 
 	// Domains: wait for every port they use (port 0 is the image's 3000).
