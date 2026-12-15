@@ -27,6 +27,10 @@ export function emptyForm() {
     volumes: [],
     ports: [],
     registryId: null, // null: let the server pick the login for the image's registry
+    healthCheck: 'auto', // zero-downtime updates: 'auto' | 'http' | 'off'
+    healthPath: '',
+    healthStart: '', // seconds; empty = default
+    stopGrace: '', // seconds; empty = default
   };
 }
 
@@ -55,6 +59,10 @@ export function formFromApp(a) {
     volumes: a.volumes.map((v) => ({ ...v })),
     ports: a.ports.map((p) => ({ ...p })),
     registryId: a.registryId || 0,
+    healthCheck: a.healthCheck || 'auto',
+    healthPath: a.healthPath || '',
+    healthStart: a.healthStart || '',
+    stopGrace: a.stopGrace || '',
   };
 }
 
@@ -64,6 +72,8 @@ export function payload(f) {
     replicas: Number(f.replicas) || 0,
     cpuLimit: Number(f.cpuLimit) || 0,
     memoryMb: Number(f.memoryMb) || 0,
+    healthStart: Number(f.healthStart) || 0,
+    stopGrace: Number(f.stopGrace) || 0,
     volumes: f.volumes.filter((v) => v.name || v.path).map((v) => ({ name: v.name.trim(), path: v.path.trim() })),
     ports: f.ports
       .filter((p) => p.published || p.target)

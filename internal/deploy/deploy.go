@@ -47,6 +47,9 @@ type Config struct {
 	// used to see which ports programs on the server listen on. Empty:
 	// skip that check.
 	HostProc string
+	// ProbeBin is the readiness check binary (cmd/spprobe) copied into app
+	// containers. Empty or missing: apps update without a readiness check.
+	ProbeBin string
 }
 
 type Manager struct {
@@ -66,6 +69,8 @@ type Manager struct {
 	snap     *swarmSnapshot
 	snapGen  int         // bumped by InvalidateStatus
 	snapNext *snapFlight // the read in progress, if any
+	probeMu  sync.Mutex
+	probeSum [32]byte // hash of the probe binary in ProbeVolume
 
 	// OnDeploy, if set, is called when a deployment finishes.
 	OnDeploy func(app *store.App, d *store.Deployment)
@@ -884,6 +889,8 @@ func (m *Manager) applyService(ctx context.Context, app *store.App, image string
 	if err != nil {
 		return err
 	}
+	plan := m.prepareHealth(ctx, app, image, lb)
+	m.applyHealth(&spec, app, plan)
 	if err := m.ensureNetworks(ctx, app.ProjectName, !app.IsDatabase()); err != nil {
 		return err
 	}
@@ -899,6 +906,7 @@ func (m *Manager) applyService(ctx context.Context, app *store.App, image string
 	default:
 		if spec.UpdateConfig.Order == "start-first" {
 			lb.Printf("Rolling update of %s (start-first, zero downtime)", spec.Name)
+			lb.Printf("%s", plan.Summary)
 		} else {
 			lb.Printf("Updating %s (stop-first: databases restart briefly)", spec.Name)
 		}
@@ -916,7 +924,7 @@ func (m *Manager) applyService(ctx context.Context, app *store.App, image string
 			lb.Printf("Warning: domains may not reach the app yet: %v", err)
 		}
 	}
-	return m.waitHealthy(ctx, spec.Name, image, lb)
+	return m.waitHealthy(ctx, spec.Name, image, plan.Wait, lb)
 }
 
 // stableFor is how long a new service's container must stay up before a
@@ -925,8 +933,8 @@ var stableFor = 10 * time.Second
 
 // waitHealthy waits until the update completes or a task with the new image
 // is running, and reports rollbacks as failures.
-func (m *Manager) waitHealthy(ctx context.Context, name, image string, lb *logBuf) error {
-	deadline := time.Now().Add(5 * time.Minute)
+func (m *Manager) waitHealthy(ctx context.Context, name, image string, wait time.Duration, lb *logBuf) error {
+	deadline := time.Now().Add(max(wait, 5*time.Minute))
 	lastMsg := ""
 	// A crash-looping container is briefly "running" between restarts, so
 	// a fresh service only counts as started once a task has stayed up for
@@ -952,6 +960,10 @@ func (m *Manager) waitHealthy(ctx context.Context, name, image string, lb *logBu
 			case "completed":
 				return nil
 			case "rollback_started", "rollback_completed", "rollback_paused", "paused":
+				if m.failedUnhealthy(ctx, name, image) {
+					return errors.New("the new version never passed its readiness check, so the old version kept running. " +
+						"Check the app logs, and the port or health URL under Zero-downtime updates in the app's settings")
+				}
 				return fmt.Errorf("the new version failed to start and Swarm rolled back (%s); check the app logs", us.State)
 			}
 			continue
@@ -992,6 +1004,21 @@ func (m *Manager) waitHealthy(ctx context.Context, name, image string, lb *logBu
 		lastFailed = failed
 	}
 	return errors.New("timed out waiting for the app to start")
+}
+
+// failedUnhealthy reports whether a task of image was stopped for failing
+// its health check.
+func (m *Manager) failedUnhealthy(ctx context.Context, name, image string) bool {
+	tasks, err := m.docker.ServiceTasks(ctx, name)
+	if err != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if t.Spec.ContainerSpec.Image == image && strings.Contains(t.Status.Err, "unhealthy") {
+			return true
+		}
+	}
+	return false
 }
 
 // Restart forces a rolling restart of the app's tasks without rebuilding.

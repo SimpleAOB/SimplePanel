@@ -417,6 +417,12 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	);`,
+	// v14: zero-downtime updates. health_check is "" (automatic), "http"
+	// or "off"; health_start and stop_grace are seconds (0: default).
+	`ALTER TABLE apps ADD COLUMN health_check TEXT NOT NULL DEFAULT '';
+	ALTER TABLE apps ADD COLUMN health_path TEXT NOT NULL DEFAULT '';
+	ALTER TABLE apps ADD COLUMN health_start INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE apps ADD COLUMN stop_grace INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate() error {
@@ -675,6 +681,18 @@ type App struct {
 	PublicTLS   bool   `json:"publicRequireTls"`
 	PublicCert  string `json:"-"`
 	PublicKey   string `json:"-"`
+
+	// Zero-downtime updates: how SimplePanel tells Swarm a new version is
+	// ready for traffic. HealthCheck is "" (automatic: the image's own
+	// HEALTHCHECK, else wait for the domain ports to accept connections),
+	// "http" (GET HealthPath must answer 2xx/3xx) or "off". HealthStart is
+	// how long a new version may take to become ready and StopGrace how
+	// long a stopping one gets to finish its requests, in seconds (0:
+	// defaults).
+	HealthCheck string `json:"healthCheck"`
+	HealthPath  string `json:"healthPath"`
+	HealthStart int    `json:"healthStart"`
+	StopGrace   int    `json:"stopGrace"`
 }
 
 // RoutePort is the port a domain with the given port setting routes to:
@@ -744,7 +762,8 @@ const appCols = `a.id,a.project_id,p.name,a.name,a.kind,a.source,a.image,a.git_u
 	a.webhook_token,a.created_at,a.updated_at,a.build_type,a.build_image,a.build_command,a.output_dir,a.spa,
 	a.auto_domain,a.http_port,COALESCE(a.git_provider_id,0),a.git_repo,a.auto_deploy,a.previews,a.preview_env,
 	COALESCE(a.parent_app_id,0),a.pr_number,a.pr_title,a.pr_url,a.pr_comment_id,a.deploy_key,a.deploy_key_pub,a.ssh_known_hosts,
-	COALESCE(a.registry_id,0),a.image_port,a.public_port,a.public_allow,a.public_tls,a.public_cert,a.public_key`
+	COALESCE(a.registry_id,0),a.image_port,a.public_port,a.public_allow,a.public_tls,a.public_cert,a.public_key,
+	a.health_check,a.health_path,a.health_start,a.stop_grace`
 
 type scanner interface{ Scan(...any) error }
 
@@ -757,7 +776,8 @@ func scanApp(r scanner) (*App, error) {
 		&a.BuildType, &a.BuildImage, &a.BuildCommand, &a.OutputDir, &a.SPA, &a.AutoDomain, &a.HTTPPort,
 		&a.GitProviderID, &a.GitRepo, &a.AutoDeploy, &a.Previews, &a.PreviewEnv,
 		&a.ParentAppID, &a.PRNumber, &a.PRTitle, &a.PRURL, &a.PRCommentID, &a.DeployKey, &a.DeployKeyPub, &a.SSHKnownHosts, &a.RegistryID, &a.ImagePort,
-		&a.PublicPort, &a.PublicAllow, &a.PublicTLS, &a.PublicCert, &a.PublicKey)
+		&a.PublicPort, &a.PublicAllow, &a.PublicTLS, &a.PublicCert, &a.PublicKey,
+		&a.HealthCheck, &a.HealthPath, &a.HealthStart, &a.StopGrace)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -819,13 +839,14 @@ func (s *Store) CreateApp(ctx context.Context, a *App) error {
 		build_path,dockerfile,env,replicas,cpu_limit,memory_mb,command,volumes,ports,webhook_token,created_at,updated_at,
 		build_type,build_image,build_command,output_dir,spa,auto_domain,http_port,
 		git_provider_id,git_repo,auto_deploy,previews,preview_env,parent_app_id,pr_number,pr_title,pr_url,
-		deploy_key,deploy_key_pub,ssh_known_hosts,registry_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		deploy_key,deploy_key_pub,ssh_known_hosts,registry_id,health_check,health_path,health_start,stop_grace)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ProjectID, a.Name, a.Kind, a.Source, a.Image, a.GitURL, a.GitBranch, a.GitToken, a.BuildPath, a.Dockerfile,
 		a.Env, a.Replicas, a.CPULimit, a.MemoryMB, a.Command, string(vols), string(ports), a.WebhookToken, t, t,
 		a.BuildType, a.BuildImage, a.BuildCommand, a.OutputDir, a.SPA, a.AutoDomain, a.HTTPPort,
 		nullID(a.GitProviderID), a.GitRepo, a.AutoDeploy, a.Previews, a.PreviewEnv, nullID(a.ParentAppID), a.PRNumber, a.PRTitle, a.PRURL,
-		a.DeployKey, a.DeployKeyPub, a.SSHKnownHosts, nullID(a.RegistryID))
+		a.DeployKey, a.DeployKeyPub, a.SSHKnownHosts, nullID(a.RegistryID),
+		a.HealthCheck, a.HealthPath, a.HealthStart, a.StopGrace)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -843,12 +864,14 @@ func (s *Store) UpdateApp(ctx context.Context, a *App) error {
 		dockerfile=?,env=?,replicas=?,cpu_limit=?,memory_mb=?,command=?,volumes=?,ports=?,updated_at=?,
 		build_type=?,build_image=?,build_command=?,output_dir=?,spa=?,auto_domain=?,http_port=?,
 		git_provider_id=?,git_repo=?,auto_deploy=?,previews=?,preview_env=?,pr_title=?,pr_url=?,pr_comment_id=?,
-		deploy_key=?,deploy_key_pub=?,ssh_known_hosts=?,registry_id=? WHERE id=?`,
+		deploy_key=?,deploy_key_pub=?,ssh_known_hosts=?,registry_id=?,
+		health_check=?,health_path=?,health_start=?,stop_grace=? WHERE id=?`,
 		a.Source, a.Image, a.GitURL, a.GitBranch, a.GitToken, a.BuildPath, a.Dockerfile, a.Env, a.Replicas,
 		a.CPULimit, a.MemoryMB, a.Command, string(vols), string(ports), a.UpdatedAt,
 		orAuto(a.BuildType), a.BuildImage, a.BuildCommand, a.OutputDir, a.SPA, a.AutoDomain, a.HTTPPort,
 		nullID(a.GitProviderID), a.GitRepo, a.AutoDeploy, a.Previews, a.PreviewEnv, a.PRTitle, a.PRURL, a.PRCommentID,
-		a.DeployKey, a.DeployKeyPub, a.SSHKnownHosts, nullID(a.RegistryID), a.ID)
+		a.DeployKey, a.DeployKeyPub, a.SSHKnownHosts, nullID(a.RegistryID),
+		a.HealthCheck, a.HealthPath, a.HealthStart, a.StopGrace, a.ID)
 	return mapErr(err)
 }
 

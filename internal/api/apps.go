@@ -301,6 +301,12 @@ type appInput struct {
 	AutoDomain  *bool `json:"autoDomain"`
 	HTTPPort    *int  `json:"httpPort"`
 
+	// Zero-downtime updates; nil keeps the current value.
+	HealthCheck *string `json:"healthCheck"`
+	HealthPath  *string `json:"healthPath"`
+	HealthStart *int    `json:"healthStart"`
+	StopGrace   *int    `json:"stopGrace"`
+
 	// Git integration; nil keeps the current value.
 	GitProviderID *int64  `json:"gitProviderId"`
 	GitRepo       *string `json:"gitRepo"`
@@ -327,6 +333,48 @@ func gitHost(raw string) string {
 		return ""
 	}
 	return strings.ToLower(u.Host)
+}
+
+// applyHealth validates and copies the zero-downtime update settings.
+func (in *appInput) applyHealth(a *store.App) error {
+	if in.HealthPath != nil {
+		p := strings.TrimSpace(*in.HealthPath)
+		if p != "" {
+			if err := deploy.ValidHealthPath(p); err != nil {
+				return err
+			}
+		}
+		a.HealthPath = p
+	}
+	if in.HealthCheck != nil {
+		mode := strings.TrimSpace(*in.HealthCheck)
+		if mode == "auto" {
+			mode = ""
+		}
+		if !slices.Contains(deploy.HealthModes, mode) {
+			return errors.New(`health check must be "auto", "http" or "off"`)
+		}
+		a.HealthCheck = mode
+	}
+	if a.HealthCheck == "http" && a.HealthPath == "" {
+		return errors.New("enter the path to check, for example /health")
+	}
+	if in.HealthStart != nil {
+		if *in.HealthStart < 0 || *in.HealthStart > deploy.MaxHealthStart {
+			return fmt.Errorf("start timeout must be between 0 (default) and %d seconds", deploy.MaxHealthStart)
+		}
+		a.HealthStart = *in.HealthStart
+	}
+	if in.StopGrace != nil {
+		if *in.StopGrace < 0 || *in.StopGrace > deploy.MaxStopGrace {
+			return fmt.Errorf("shutdown grace period must be between 0 (default) and %d seconds", deploy.MaxStopGrace)
+		}
+		a.StopGrace = *in.StopGrace
+	}
+	if a.IsDatabase() {
+		a.HealthCheck, a.HealthPath, a.HealthStart = "", "", 0
+	}
+	return nil
 }
 
 // apply validates in and copies it onto a.
@@ -449,6 +497,9 @@ func (in *appInput) apply(a *store.App) error {
 			return errors.New("HTTP port must be between 1 and 65535")
 		}
 		a.HTTPPort = *in.HTTPPort
+	}
+	if err := in.applyHealth(a); err != nil {
+		return err
 	}
 	if in.AutoDeploy != nil {
 		a.AutoDeploy = *in.AutoDeploy
@@ -763,6 +814,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 		"wildcard":    wd != "" && !a.IsDatabase(),
 		"autoPort":    s.deploy.AutoPort(r.Context(), a),
 		"backupKind":  deploy.BackupKind(a),
+		"readiness":   s.deploy.Readiness(r.Context(), a),
 	}
 	if ds, err := s.store.Deployments(r.Context(), a.ID, 1); err == nil && len(ds) > 0 {
 		last := map[string]any{"id": ds[0].ID, "status": ds[0].Status, "createdAt": ds[0].CreatedAt}
