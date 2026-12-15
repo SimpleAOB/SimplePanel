@@ -105,13 +105,13 @@ func TestRenderPathRoutes(t *testing.T) {
 	if rs["sp-d2-http"].Priority != api {
 		t.Error("the HTTP redirect router needs the same priority as its HTTPS router")
 	}
-	if mws := rs["sp-d2-https"].Middlewares; len(mws) != 1 {
+	if mws := rs["sp-d2-https"].Middlewares; len(mws) != 2 || mws[1] != "sp-retry" {
 		t.Errorf("/api keeps its path by default, middlewares %v", mws)
 	}
-	if mws := rs["sp-d3-https"].Middlewares; len(mws) != 2 || mws[1] != "sp-d3-strip" {
+	if mws := rs["sp-d3-https"].Middlewares; len(mws) != 3 || mws[1] != "sp-d3-strip" || mws[2] != "sp-retry" {
 		t.Errorf("strip middleware missing: %v", mws)
 	}
-	if mws := rs["sp-d4-http"].Middlewares; len(mws) != 1 || mws[0] != "sp-d4-strip" {
+	if mws := rs["sp-d4-http"].Middlewares; len(mws) != 2 || mws[0] != "sp-d4-strip" || mws[1] != "sp-retry" {
 		t.Errorf("HTTP-only strip middleware missing: %v", mws)
 	}
 	sp, _ := doc.HTTP.Middlewares["sp-d3-strip"]["stripPrefix"].(map[string]any)
@@ -120,5 +120,15 @@ func TestRenderPathRoutes(t *testing.T) {
 	}
 	if _, ok := doc.HTTP.Middlewares["sp-d2-strip"]; ok {
 		t.Error("no strip middleware when stripping is off")
+	}
+	// Requests that can't reach the app during an update are retried; the
+	// HTTPS redirect has nothing to retry.
+	if r, _ := doc.HTTP.Middlewares["sp-retry"]["retry"].(map[string]any); r["attempts"] != 3 {
+		t.Errorf("retry middleware = %v", doc.HTTP.Middlewares["sp-retry"])
+	}
+	for _, mw := range rs["sp-d2-http"].Middlewares {
+		if mw == "sp-retry" {
+			t.Error("redirect routers don't need retries")
+		}
 	}
 }

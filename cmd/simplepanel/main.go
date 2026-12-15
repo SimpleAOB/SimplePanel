@@ -115,6 +115,7 @@ func run(log *slog.Logger) error {
 		HelperImage:  env("SP_HELPER_IMAGE", deploy.DefaultHelperImage),
 		PublicImage:  env("SP_PUBLIC_IMAGE", ""),
 		HostProc:     hostProc(),
+		ProbeBin:     env("SP_PROBE_BIN", "/usr/local/lib/simplepanel/spprobe"),
 	}, st, dc, log)
 
 	notifier := notify.New(st, log)

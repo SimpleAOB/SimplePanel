@@ -37,6 +37,7 @@ const (
 	certResolver = "letsencrypt"
 	redirectMW   = "sp-redirect-https"
 	securityMW   = "sp-security-headers"
+	retryMW      = "sp-retry"
 	managedFile  = "sp-apps.yml"
 	entryHTTP    = "web"
 	entryHTTPS   = "websecure"
@@ -76,6 +77,11 @@ func Render(routes []Route) ([]byte, error) {
 			"contentTypeNosniff": true,
 			"referrerPolicy":     "strict-origin-when-cross-origin",
 		}},
+		// A request that can't reach the app at all (connection refused or
+		// reset, as when an update hands over from the old version to the
+		// new one) is tried again shortly. Traefik retries only when the
+		// app never answered, and not POST or PATCH requests.
+		retryMW: map[string]any{"retry": map[string]any{"attempts": 3, "initialInterval": "100ms"}},
 	}
 	sort.Slice(routes, func(i, j int) bool { return routes[i].Key < routes[j].Key })
 	for _, r := range routes {
@@ -86,6 +92,7 @@ func Render(routes []Route) ([]byte, error) {
 		if r.Host == "" && r.Path != "" {
 			routers["sp-"+r.Key+"-http"] = router{
 				Rule: fmt.Sprintf("PathPrefix(`%s`)", r.Path), EntryPoints: []string{entryHTTP}, Service: svcName, Priority: 1 << 20,
+				Middlewares: []string{retryMW},
 			}
 			continue
 		}
@@ -106,7 +113,7 @@ func Render(routes []Route) ([]byte, error) {
 		if r.HTTPS {
 			routers["sp-"+r.Key+"-https"] = router{
 				Rule: rule, EntryPoints: []string{entryHTTPS}, Service: svcName,
-				Middlewares: append([]string{securityMW}, extra...), TLS: &tlsCfg{CertResolver: certResolver},
+				Middlewares: append(append([]string{securityMW}, extra...), retryMW), TLS: &tlsCfg{CertResolver: certResolver},
 				Priority: prio,
 			}
 			routers["sp-"+r.Key+"-http"] = router{
@@ -116,7 +123,7 @@ func Render(routes []Route) ([]byte, error) {
 		} else {
 			routers["sp-"+r.Key+"-http"] = router{
 				Rule: rule, EntryPoints: []string{entryHTTP}, Service: svcName,
-				Middlewares: extra, Priority: prio,
+				Middlewares: append(extra, retryMW), Priority: prio,
 			}
 		}
 	}

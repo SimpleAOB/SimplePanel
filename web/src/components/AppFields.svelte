@@ -202,6 +202,50 @@
       <input type="text" bind:value={value.command} placeholder="leave blank to use the image's default" />
     </label>
 
+    {#if !database}
+      <h3 class="sub">Zero-downtime updates</h3>
+      <p class="hint">
+        During an update the old version keeps serving until the new one is ready, then traffic moves over.
+        This decides what "ready" means.
+      </p>
+      <div class="row">
+        <label class="field">
+          <span>Ready when</span>
+          <select bind:value={value.healthCheck}>
+            <option value="auto">Automatic (recommended)</option>
+            <option value="http">A health URL answers</option>
+            <option value="off">Off: as soon as the container starts</option>
+          </select>
+          <small>
+            {#if value.healthCheck === 'auto'}Uses the image's own health check if it has one. Otherwise waits until the app accepts connections on its domain's port.
+            {:else if value.healthCheck === 'http'}Waits until this path answers with a 2xx or 3xx status. After that it is checked every 30 s, and the app restarts if it stops answering for about 90 s.
+            {:else}Visitors may get errors while a new version starts. Only for apps that can't be checked.{/if}
+          </small>
+        </label>
+        {#if value.healthCheck === 'http'}
+          <label class="field">
+            <span>Health URL path</span>
+            <input type="text" bind:value={value.healthPath} placeholder="/health" required />
+            <small>Called inside the container on the domain's port, like <code>/health</code> or <code>/api/ready</code>.</small>
+          </label>
+        {/if}
+      </div>
+      <div class="row">
+        {#if value.healthCheck !== 'off'}
+          <label class="field">
+            <span>Start timeout (seconds)</span>
+            <input type="number" min="0" max="3600" bind:value={value.healthStart} placeholder="300" />
+            <small>How long a new version may take to get ready. After that the update is cancelled and the old version keeps running.</small>
+          </label>
+        {/if}
+        <label class="field">
+          <span>Shutdown grace period (seconds)</span>
+          <input type="number" min="0" max="600" bind:value={value.stopGrace} placeholder="10" />
+          <small>Time the old version gets after SIGTERM to finish open requests before it is stopped.</small>
+        </label>
+      </div>
+    {/if}
+
     <div class="field">
       <span>Volumes</span>
       {#each value.volumes as v, i}
