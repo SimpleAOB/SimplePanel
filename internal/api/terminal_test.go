@@ -240,6 +240,49 @@ func TestTerminalOrigin(t *testing.T) {
 	}
 }
 
+// Behind Traefik on HTTPS the cookie is the __Host- one and WebSocket
+// requests arrive with X-Forwarded-Proto "wss" rather than "https".
+func TestTerminalBehindHTTPS(t *testing.T) {
+	f := newTermFixture(t)
+	req, _ := http.NewRequest("POST", f.ts.URL+"/api/login", strings.NewReader(`{"username":"boss","password":"longenough1"}`))
+	req.Header.Set(csrfHeader, "1")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if len(res.Cookies()) != 1 || res.Cookies()[0].Name != "__Host-"+sessionCookie {
+		t.Fatalf("cookies: %v", res.Cookies())
+	}
+	h := http.Header{"X-Forwarded-Proto": {"wss"}, "Cookie": {res.Cookies()[0].Name + "=" + res.Cookies()[0].Value}}
+	u := f.ts.URL + "/api" + f.app + "/terminal/ws"
+	h.Set("Origin", f.ts.URL) // http:// page, HTTPS panel
+	if _, _, err := websocket.Dial(t.Context(), u, &websocket.DialOptions{HTTPHeader: h}); err == nil {
+		t.Fatal("an http:// origin was accepted")
+	}
+	h.Set("Origin", strings.Replace(f.ts.URL, "http://", "https://", 1))
+	conn, _, err := websocket.Dial(t.Context(), u, &websocket.DialOptions{HTTPHeader: h})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	until(t, conn, "$ ")
+}
+
+func TestWebSocketCountsAsHTTPS(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("X-Forwarded-Proto", "wss")
+	r.RemoteAddr = "10.0.1.5:1234" // Traefik
+	if !viaProxyHTTPS(r) {
+		t.Error("the HTTPS-only setting would block terminals")
+	}
+	r.RemoteAddr = "203.0.113.9:1234" // a visitor sending the header
+	if viaProxyHTTPS(r) {
+		t.Error("the header was trusted from a visitor")
+	}
+}
+
 func TestTerminalPermission(t *testing.T) {
 	f := newTermFixture(t)
 	dev := f.invite("dev", `{"username":"dev","role":"developer","allProjects":true}`)

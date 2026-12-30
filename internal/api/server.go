@@ -478,8 +478,11 @@ func cookieName(r *http.Request) string {
 	return sessionCookie
 }
 
+// isHTTPS reports whether the browser reached the panel over HTTPS.
+// Traefik calls the scheme of a WebSocket "wss".
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	p := r.Header.Get("X-Forwarded-Proto")
+	return r.TLS != nil || p == "https" || p == "wss"
 }
 
 // limiter is a fixed-window rate limiter keyed by string.
