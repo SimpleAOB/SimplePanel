@@ -517,6 +517,41 @@ similar to deploy). Code: `internal/deploy/dbquery.go`, `mongoparse.go`,
   its text. History is per user (last 100); saved queries are shared per
   database.
 
+## Web terminal
+
+A shell in a running container, on every service's **Terminal** tab. Code:
+`internal/docker/terminal.go`, `internal/deploy/terminal.go`,
+`internal/api/terminal.go`, `web/src/components/TerminalView.svelte`
+(xterm.js, loaded only when the tab is opened).
+
+- **How:** the browser opens a WebSocket; the panel starts a Docker exec
+  with a terminal and copies bytes both ways. bash is used if the image has
+  it, else sh. The shell runs as the image's user (root is an Advanced
+  option), inside the container's own memory and CPU limits.
+- **Who:** browser sessions only, never API tokens (a shell can read every
+  secret of its service) and so never the MCP server or the CLI. Owners and
+  admins always; developers need the "Open terminals" permission
+  (`users.terminal`, off by default) and Deploy access to the project.
+  Viewers never. The session, role and permission are checked again every 5
+  seconds, and an open terminal ends as soon as any of them is gone.
+- **Origin check:** the WebSocket is refused unless its `Origin` is the
+  panel's own address. Session cookies are also sent for requests from apps
+  on sibling subdomains, and WebSockets skip CORS.
+- **Only app containers:** the container is looked up from the service, never
+  taken from the browser, and must carry that service's Swarm label.
+  Containers that are privileged, share the server's processes or have a
+  server folder (such as the Docker socket) mounted are refused, so a
+  terminal can't reach SimplePanel's own container or commands meant for
+  the server's own shell.
+- **Clean-up:** Docker leaves an exec running when its connection closes, so
+  the start script reports the shell's process ID first and the panel ends
+  that shell on disconnect (hang-up, then kill). SimplePanel shutting down
+  ends all terminals too.
+- **Limits:** 5 terminals per user and 20 in total; closed after 30 minutes
+  without input or output, or after 12 hours.
+- **Activity log:** opening and closing, with who, where and how long. What
+  is typed is not recorded, because it can contain passwords.
+
 ## Security model
 
 - **First-run setup:** the first visitor creates the admin account. Until that

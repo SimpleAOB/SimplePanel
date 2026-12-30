@@ -434,6 +434,9 @@ var migrations = []string{
 		code_hash TEXT NOT NULL,
 		PRIMARY KEY(user_id, code_hash)
 	);`,
+	// v16: the permission to open a shell in containers (off by default;
+	// owners and admins always can).
+	`ALTER TABLE users ADD COLUMN terminal INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate() error {

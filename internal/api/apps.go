@@ -852,6 +852,7 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, u *store.User) {
 			out["previewCount"] = len(n)
 		}
 	}
+	out["canTerminal"] = u.CanOpenTerminal() && lvl >= store.LevelDeploy
 	if a.IsDatabase() {
 		info := deploy.DatabaseInfo(a)
 		if !secrets && info != nil {

@@ -73,7 +73,7 @@ func privatePeer(r *http.Request) bool {
 // through Traefik. X-Forwarded-Proto only counts from a private peer: a
 // direct visitor could send the header themselves.
 func viaProxyHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (privatePeer(r) && r.Header.Get("X-Forwarded-Proto") == "https")
+	return r.TLS != nil || (privatePeer(r) && isHTTPS(r))
 }
 
 func hostOnly(h string) string {

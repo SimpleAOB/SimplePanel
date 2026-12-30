@@ -885,13 +885,17 @@ func sortByTimestamp(s string) string {
 	return b.String()
 }
 
-// demux decodes Docker's multiplexed stdout/stderr stream format.
 // Exec runs cmd in a running container and returns its stdout, stderr and
 // exit code. Output beyond limit bytes per stream is dropped.
 func (c *Client) Exec(ctx context.Context, containerID string, cmd, env []string, limit int64) (stdout, stderr string, code int, err error) {
+	return c.ExecAs(ctx, containerID, "", cmd, env, limit)
+}
+
+// ExecAs is Exec as a given user (empty: the container's own user).
+func (c *Client) ExecAs(ctx context.Context, containerID, user string, cmd, env []string, limit int64) (stdout, stderr string, code int, err error) {
 	var created struct{ Id string }
 	err = c.doJSON(ctx, http.MethodPost, "/containers/"+url.PathEscape(containerID)+"/exec", nil, map[string]any{
-		"AttachStdout": true, "AttachStderr": true, "Cmd": cmd, "Env": env,
+		"AttachStdout": true, "AttachStderr": true, "Cmd": cmd, "Env": env, "User": user,
 	}, &created)
 	if err != nil {
 		return "", "", -1, err
@@ -958,6 +962,7 @@ func demuxSplit(r io.Reader, stdout, stderr io.Writer) error {
 	}
 }
 
+// demux decodes Docker's multiplexed stdout/stderr stream format.
 func demux(r io.Reader, w io.Writer) error {
 	hdr := make([]byte, 8)
 	for {

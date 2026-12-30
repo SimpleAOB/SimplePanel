@@ -156,6 +156,44 @@
   --sp-syn-selection: rgba(70, 84, 240, 0.22);
 }
 
+/* Web terminal: the 16 ANSI colours programs print with. */
+:root {
+  --sp-term-black: #3a3d47;
+  --sp-term-red: #f2666b;
+  --sp-term-green: #5fcf97;
+  --sp-term-yellow: #e6b450;
+  --sp-term-blue: #6d9bff;
+  --sp-term-magenta: #b48cff;
+  --sp-term-cyan: #58c4d8;
+  --sp-term-white: #cfd1d9;
+  --sp-term-bright-black: #7b7e8a;
+  --sp-term-bright-red: #ff8a8e;
+  --sp-term-bright-green: #86e6b4;
+  --sp-term-bright-yellow: #ffd27a;
+  --sp-term-bright-blue: #9bbcff;
+  --sp-term-bright-magenta: #d0b3ff;
+  --sp-term-bright-cyan: #8be0ef;
+  --sp-term-bright-white: #ffffff;
+}
+:root[data-theme='light'] {
+  --sp-term-black: #1d1f24;
+  --sp-term-red: #c22f35;
+  --sp-term-green: #17794a;
+  --sp-term-yellow: #8a6200;
+  --sp-term-blue: #2a5fd0;
+  --sp-term-magenta: #7a3fc4;
+  --sp-term-cyan: #15707f;
+  --sp-term-white: #6b6f7a;
+  --sp-term-bright-black: #6b6f7a;
+  --sp-term-bright-red: #a81f26;
+  --sp-term-bright-green: #0f6239;
+  --sp-term-bright-yellow: #6f4e00;
+  --sp-term-bright-blue: #1c4bb0;
+  --sp-term-bright-magenta: #612bab;
+  --sp-term-bright-cyan: #0c5966;
+  --sp-term-bright-white: #1d1f24;
+}
+
 /* Server banner strip (Settings → General). Each colour carries its own
  * text colour, checked for at least 5:1 contrast, so the strip reads the
  * same on the dark and light panel. */

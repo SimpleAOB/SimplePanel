@@ -67,6 +67,8 @@ type Server struct {
 
 	registry   *docker.RegistryClient
 	imageLimit *limiter // image lookups per user
+
+	terms terminals // open web terminals
 }
 
 func New(st *store.Store, dc *docker.Client, dm *deploy.Manager, ui fs.FS, log *slog.Logger, version string) *Server {
@@ -80,6 +82,7 @@ func New(st *store.Store, dc *docker.Client, dm *deploy.Manager, ui fs.FS, log *
 		git:          gitprovider.New(),
 		registry:     docker.NewRegistryClient(),
 		imageLimit:   newLimiter(30, time.Minute),
+		terms:        terminals{recheck: termRecheck},
 	}
 }
 
@@ -262,6 +265,10 @@ func (s *Server) Handler() http.Handler {
 	a("DELETE /api/log-destinations/{id}", s.deleteLogDest)
 	a("GET /api/apps/{id}/log-shipping", s.appLogShipping)
 	a("PUT /api/apps/{id}/log-shipping", s.setAppLogShipping)
+
+	// Web terminal: a shell in a running container.
+	a("GET /api/apps/{id}/terminal", s.terminalInfo)
+	a("GET /api/apps/{id}/terminal/ws", s.terminalWS)
 
 	// Database Query tab (read-only).
 	a("GET /api/apps/{id}/query", s.queryInfo)
@@ -480,8 +487,11 @@ func cookieName(r *http.Request) string {
 	return sessionCookie
 }
 
+// isHTTPS reports whether the browser reached the panel over HTTPS.
+// Traefik calls the scheme of a WebSocket "wss".
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	p := r.Header.Get("X-Forwarded-Proto")
+	return r.TLS != nil || p == "https" || p == "wss"
 }
 
 // limiter is a fixed-window rate limiter keyed by string.

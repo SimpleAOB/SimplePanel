@@ -20,6 +20,7 @@
   import GitCard from './GitCard.svelte';
   import CronJobs from './CronJobs.svelte';
   import QueryView from './QueryView.svelte';
+  import TerminalView from './TerminalView.svelte';
   import PublicAccess from './PublicAccess.svelte';
   import LogShipCard from './LogShipCard.svelte';
 
@@ -61,9 +62,15 @@
   let canDeploy = $derived(level >= 2);
   let canManage = $derived(level >= 3);
   let isPreview = $derived(!!detail?.app?.parentAppId);
+  // Once opened, the terminal stays connected behind the other tabs.
+  let terminalOpened = $state(false);
+  $effect(() => {
+    if (tab === 'terminal') terminalOpened = true;
+  });
   let tabs = $derived([
     ['overview', 'Overview'],
     ['metrics', 'Metrics'],
+    ...(detail?.canTerminal ? [['terminal', 'Terminal']] : []),
     ...(detail?.canQuery ? [['query', 'Query']] : []),
     ...(detail?.backupKind && !isPreview ? [['backups', 'Backups']] : []),
     // Databases rarely need these, so they only show in Advanced view.
@@ -447,7 +454,7 @@
     {/each}
   </nav>
 
-  <div class="page" class:wide={tab === 'query'}>
+  <div class="page" class:wide={tab === 'query' || tab === 'terminal'} class:fill={tab === 'terminal'}>
     {#if error}<p class="error">{error}</p>{/if}
     {#if failed && failure && !isPreview}
       <section class="card failure" role="alert">
@@ -531,6 +538,9 @@
       </section>
     {/if}
 
+    {#if terminalOpened && detail.canTerminal}
+      <TerminalView {aid} {pid} {isDb} canQuery={detail.canQuery} visible={tab === 'terminal'} />
+    {/if}
     {#if tab === 'overview'}
       <section class="card">
         <h3>{isDb ? 'Database' : 'Source'}</h3>
@@ -935,6 +945,9 @@
   }
   .page.wide {
     max-width: 1400px;
+  }
+  .page.fill {
+    flex: 1 1 auto;
   }
   .card {
     display: flex;

@@ -149,6 +149,14 @@ read-only. Re-run the install command to add it to an existing install.
   tool for scripts and CI (`sp deploy shop/web --wait`). See
   [docs/API.md](docs/API.md).
 
+## Web terminal
+
+Every running app and database has a **Terminal** tab with a shell inside its
+container, so you don't need SSH to look at files or run a one-off command.
+Owners and admins can use it right away; developers need the **Open
+terminals** permission (**Settings → Users**). API tokens and AI assistants
+can't open terminals.
+
 ## Keeping the server responsive
 
 Running out of memory is what usually takes a small server down: Docker and
