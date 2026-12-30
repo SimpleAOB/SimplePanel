@@ -577,11 +577,20 @@ type ContainerSpec struct {
 	Env         []string          `json:"Env,omitempty"`
 	Mounts      []Mount           `json:"Mounts,omitempty"`
 	Healthcheck *Healthcheck      `json:"Healthcheck,omitempty"`
+	// StopGracePeriod is how long a stopping container gets after SIGTERM
+	// before it is killed, in nanoseconds (0: Docker's default, 10 s).
+	StopGracePeriod int64 `json:"StopGracePeriod,omitempty"`
 }
 
 // Healthcheck overrides the image's HEALTHCHECK; Test ["NONE"] turns it off.
+// Durations are in nanoseconds; zero fields use Docker's defaults.
 type Healthcheck struct {
-	Test []string `json:"Test,omitempty"`
+	Test          []string `json:"Test,omitempty"`
+	Interval      int64    `json:"Interval,omitempty"`
+	Timeout       int64    `json:"Timeout,omitempty"`
+	StartPeriod   int64    `json:"StartPeriod,omitempty"`
+	StartInterval int64    `json:"StartInterval,omitempty"`
+	Retries       int      `json:"Retries,omitempty"`
 }
 
 type Mount struct {
@@ -1013,6 +1022,21 @@ func (c *Client) ImageLabels(ctx context.Context, ref string) (map[string]string
 		return nil, err
 	}
 	return img.Config.Labels, nil
+}
+
+// ImageHasHealthcheck reports whether an image declares its own
+// HEALTHCHECK (one that isn't turned off with HEALTHCHECK NONE).
+func (c *Client) ImageHasHealthcheck(ctx context.Context, ref string) (bool, error) {
+	var img struct {
+		Config struct {
+			Healthcheck *struct{ Test []string }
+		}
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil, nil, &img); err != nil {
+		return false, err
+	}
+	hc := img.Config.Healthcheck
+	return hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE", nil
 }
 
 // ImageExposedPorts returns the TCP ports an image declares with EXPOSE,

@@ -13,12 +13,13 @@
     limitLabel = '',
     long = false, // show dates on the x axis
     height = 150,
+    table = true, // offer the values as a table too
   } = $props();
 
   let width = $state(0);
   let hover = $state(-1);
 
-  const pad = { top: 8, right: 8, bottom: 22, left: 56 };
+  const pad = { top: 8, right: 8, bottom: 22, left: 64 };
   let w = $derived(Math.max(0, width - pad.left - pad.right));
   let h = $derived(height - pad.top - pad.bottom);
 
@@ -170,7 +171,7 @@
     {/if}
   </div>
 
-  {#if points.length}
+  {#if table && points.length}
     <details>
       <summary class="faint">Table</summary>
       <table>
@@ -196,7 +197,7 @@
   figcaption {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     gap: var(--sp-space-2);
     flex-wrap: wrap;
   }

@@ -1,24 +1,25 @@
 <script>
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
-  import { ui, data, go, loadProjects, appIcon, projectLevel, isAdmin } from '../lib/state.svelte.js';
+  import { ui, data, go, appIcon, projectLevel, isAdmin, overview, setOverview } from '../lib/state.svelte.js';
   import { bytes, pct } from '../lib/format.js';
+  import { ranges } from '../lib/metrics.js';
   import Topbar from './Topbar.svelte';
   import Icon from './Icon.svelte';
   import StatusBadge from './StatusBadge.svelte';
   import ExportDialog from './ExportDialog.svelte';
   import ImportDialog from './ImportDialog.svelte';
+  import DeleteProject from './DeleteProject.svelte';
+  import ServiceGraphs from './ServiceGraphs.svelte';
 
-  let dialog = $state(''); // '' | 'export' | 'import'
+  let dialog = $state(''); // '' | 'export' | 'import' | 'delete'
 
   let project = $derived(data.projects.find((p) => p.id === ui.route.projectId));
   let apps = $derived(data.appsFor === ui.route.projectId ? data.apps : []);
-  let error = $state('');
-  let confirmName = $state('');
-  let deleteData = $state(true);
   let withData = $derived(apps.filter((a) => a.volumes?.length > 0).length);
   let level = $derived(projectLevel(ui.route.projectId));
   let usage = $state({});
+  let large = $derived(overview.size === 'large');
 
   onMount(() => {
     const load = () => api.get(`/projects/${ui.route.projectId}/metrics`).then((u) => (usage = u)).catch(() => {});
@@ -26,18 +27,6 @@
     const t = setInterval(load, 30000);
     return () => clearInterval(t);
   });
-
-  async function remove() {
-    error = '';
-    try {
-      const r = await api.del(`/projects/${project.id}${withData && deleteData ? '?deleteData=1' : ''}`);
-      if (r?.warnings?.length) ui.flash = r.warnings.join(' ');
-      await loadProjects();
-      go('/');
-    } catch (err) {
-      error = err.message;
-    }
-  }
 </script>
 
 {#if project}
@@ -49,7 +38,7 @@
       {/if}
     {/snippet}
   </Topbar>
-  <div class="page">
+  <div class="page" class:wide={large && apps.length > 0}>
     {#if ui.flash}<p class="notice flash">{ui.flash} <button class="btn ghost small" onclick={() => (ui.flash = '')}>Dismiss</button></p>{/if}
     {#if apps.length === 0}
       <div class="card empty">
@@ -67,6 +56,27 @@
         {/if}
       </div>
     {:else}
+      <div class="bar">
+        <div class="segmented" role="radiogroup" aria-label="Metrics size">
+          {#each [['small', 'Compact'], ['large', 'Graphs']] as [k, label]}
+            <button type="button" role="radio" aria-checked={large === (k === 'large')} class:active={large === (k === 'large')} onclick={() => setOverview('size', k)}>{label}</button>
+          {/each}
+        </div>
+        {#if large}
+          <div class="segmented" role="radiogroup" aria-label="Time range">
+            {#each ranges as [k, label]}
+              <button type="button" role="radio" aria-checked={overview.range === k} class:active={overview.range === k} title={label} aria-label={label} onclick={() => setOverview('range', k)}>{k}</button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+      {#if large}
+        <div class="graphs">
+          {#each apps as a (a.id)}
+            <ServiceGraphs app={a} projectId={project.id} range={overview.range} />
+          {/each}
+        </div>
+      {:else}
       <div class="grid">
         {#each apps as a (a.id)}
           <button class="card app" onclick={() => go(`/p/${project.id}/a/${a.id}`)}>
@@ -89,6 +99,7 @@
           </button>
         {/each}
       </div>
+      {/if}
     {/if}
 
     {#if level >= 2 && apps.length > 0}
@@ -105,32 +116,17 @@
     {/if}
 
     {#if isAdmin()}
-      <section class="card danger-zone">
-        <h3>Delete project</h3>
-        <p class="muted">Removes every app and database in this project, and their domains.</p>
-        {#if withData}
-          <label class="check"><input type="checkbox" bind:checked={deleteData} /> Also delete their data</label>
-          {#if deleteData}
-            <p class="warn">The data of {withData} {withData === 1 ? 'service' : 'services'} will be deleted for good. Back it up first if you might need it.</p>
-          {:else}
-            <p class="muted">Their data stays in Docker volumes on the server's disk. New services with the same names would start on top of it.</p>
-          {/if}
-        {/if}
-        <div class="row">
-          <label class="field">
-            <span>Type the project name to confirm</span>
-            <input type="text" bind:value={confirmName} placeholder={project.name} />
-          </label>
-          <button class="btn danger" disabled={confirmName !== project.name} onclick={remove}>Delete project</button>
-        </div>
-        {#if error}<p class="error">{error}</p>{/if}
-      </section>
+      <div>
+        <button class="btn ghost small delete" onclick={() => (dialog = 'delete')}><Icon name="trash" size={14} /> Delete project</button>
+      </div>
     {/if}
   </div>
   {#if dialog === 'export'}
     <ExportDialog title="Export {project.name}" path="/projects/{project.id}/export" filename={project.name} onclose={() => (dialog = '')} />
   {:else if dialog === 'import'}
     <ImportDialog projectId={project.id} onclose={() => (dialog = '')} />
+  {:else if dialog === 'delete'}
+    <DeleteProject {project} {withData} onclose={() => (dialog = '')} />
   {/if}
 {:else}
   <Topbar>Project</Topbar>
@@ -138,17 +134,6 @@
 {/if}
 
 <style>
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-space-2);
-    font-size: var(--sp-text-sm);
-  }
-  .warn {
-    margin: 0;
-    color: var(--sp-warning);
-    font-size: var(--sp-text-sm);
-  }
   .flash {
     display: flex;
     align-items: center;
@@ -163,6 +148,21 @@
     gap: var(--sp-space-5);
     max-width: 960px;
     width: 100%;
+  }
+  .page.wide {
+    max-width: 1400px;
+  }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-space-3);
+  }
+  .graphs {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-space-3);
   }
   .grid {
     display: grid;
@@ -233,10 +233,12 @@
     flex-direction: column;
     gap: var(--sp-space-3);
   }
-  .danger-zone {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-space-2);
-    border-color: var(--sp-danger);
+  .delete {
+    color: var(--sp-text-faint);
+    font-weight: var(--sp-weight-normal, 400);
+  }
+  .delete:hover,
+  .delete:focus-visible {
+    color: var(--sp-danger);
   }
 </style>

@@ -15,6 +15,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -715,6 +716,10 @@ var appFieldProps = map[string]any{
 	"command":       prop("string", "Override the image's command. Empty uses the default."),
 	"auto_domain":   prop("boolean", "Give the app an automatic subdomain (name-project.<wildcard domain>) when a wildcard domain is set. Default true for apps."),
 	"http_port":     prop("integer", "Container port the automatic subdomain sends traffic to. 0 uses the first domain's port, or 80."),
+	"health_check":  enumProp("How an update knows the new version is ready before traffic moves to it (zero downtime). auto: the image's own HEALTHCHECK, else wait until the domain ports accept connections. http: GET health_path must answer 2xx/3xx. off: move traffic as soon as the container starts.", "auto", "http", "off"),
+	"health_path":   prop("string", "Path checked when health_check is http, e.g. /health."),
+	"health_start":  prop("integer", "Seconds a new version may take to become ready before the update is rolled back. 0 = default (300)."),
+	"stop_grace":    prop("integer", "Seconds a stopping container gets after SIGTERM to finish its requests. 0 = default (10)."),
 	"volumes": map[string]any{
 		"type": "array", "description": "Named volumes that keep data across deploys. Replaces the whole list.",
 		"items": map[string]any{"type": "object", "properties": map[string]any{
@@ -753,6 +758,10 @@ type appFields struct {
 	AutoDomain   *bool          `json:"auto_domain"`
 	HTTPPort     *int           `json:"http_port"`
 	Registry     *string        `json:"registry"`
+	HealthCheck  *string        `json:"health_check"`
+	HealthPath   *string        `json:"health_path"`
+	HealthStart  *int           `json:"health_start"`
+	StopGrace    *int           `json:"stop_grace"`
 }
 
 // inputFrom starts an appInput from the app's current settings, then
@@ -801,6 +810,7 @@ func inputFrom(a *store.App, f *appFields) appInput {
 		in.Ports = f.Ports
 	}
 	in.AutoDomain, in.HTTPPort = f.AutoDomain, f.HTTPPort
+	in.HealthCheck, in.HealthPath, in.HealthStart, in.StopGrace = f.HealthCheck, f.HealthPath, f.HealthStart, f.StopGrace
 	return in
 }
 
@@ -945,6 +955,11 @@ func init() {
 				cfg := map[string]any{"source": app.Source, "replicas": app.Replicas, "cpuLimit": app.CPULimit, "memoryMb": app.MemoryMB,
 					"command": app.Command, "volumes": app.Volumes, "ports": app.Ports}
 				if !app.IsDatabase() {
+					cfg["healthCheck"] = cmp.Or(app.HealthCheck, "auto")
+					if app.HealthPath != "" {
+						cfg["healthPath"] = app.HealthPath
+					}
+					cfg["healthStart"], cfg["stopGrace"] = app.HealthStart, app.StopGrace
 					cfg["autoDomain"] = app.AutoDomain
 					if wd, _ := c.s.store.Setting(c.ctx, "wildcard_domain"); wd != "" {
 						if h := deploy.AutoHost(app, wd); h != "" {

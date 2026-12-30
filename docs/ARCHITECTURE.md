@@ -89,6 +89,17 @@ public address like any other client.
 - Updates use `update_config.order = start-first` with automatic rollback on
   failure. The new task starts before the old one stops, and Swarm's internal
   VIP load-balances between them, giving zero-downtime deploys.
+- Swarm only waits for "ready" if the task has a health check; without one,
+  the old task stops as soon as the new process starts, and visitors get 502s
+  until the app listens. So apps with a domain get a readiness check
+  (`internal/deploy/health.go`): the image's own `HEALTHCHECK` if it has one,
+  otherwise `cmd/spprobe`, a small static binary that checks the domain
+  ports (for apps without a domain, the image's EXPOSE port) accept connections (or, in advanced settings, that a health URL
+  answers 2xx/3xx). The panel copies it into the `simplepanel-probe` volume
+  with a helper container and mounts that read-only at `/.simplepanel` in
+  app containers, so it works in images with no shell or curl. Traefik
+  routers also get a `retry` middleware, so a request that hits the
+  hand-over (connection refused or reset) is tried again.
 - Databases use `stop-first` instead: two database processes must never
   share a data directory, so a database restarts briefly on redeploy.
 - Swarm VIPs need the `ip_vs` kernel module. On VPS kernels without it (some
