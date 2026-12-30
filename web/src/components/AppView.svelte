@@ -20,6 +20,7 @@
   import GitCard from './GitCard.svelte';
   import CronJobs from './CronJobs.svelte';
   import QueryView from './QueryView.svelte';
+  import TerminalView from './TerminalView.svelte';
   import PublicAccess from './PublicAccess.svelte';
   import LogShipCard from './LogShipCard.svelte';
 
@@ -61,9 +62,15 @@
   let canDeploy = $derived(level >= 2);
   let canManage = $derived(level >= 3);
   let isPreview = $derived(!!detail?.app?.parentAppId);
+  // Once opened, the terminal stays connected behind the other tabs.
+  let terminalOpened = $state(false);
+  $effect(() => {
+    if (tab === 'terminal') terminalOpened = true;
+  });
   let tabs = $derived([
     ['overview', 'Overview'],
     ['metrics', 'Metrics'],
+    ...(detail?.canTerminal ? [['terminal', 'Terminal']] : []),
     ...(detail?.canQuery ? [['query', 'Query']] : []),
     ...(detail?.backupKind && !isPreview ? [['backups', 'Backups']] : []),
     // Databases rarely need these, so they only show in Advanced view.
@@ -447,7 +454,7 @@
     {/each}
   </nav>
 
-  <div class="page" class:wide={tab === 'query'}>
+  <div class="page" class:wide={tab === 'query' || tab === 'terminal'} class:fill={tab === 'terminal'}>
     {#if error}<p class="error">{error}</p>{/if}
     {#if failed && failure && !isPreview}
       <section class="card failure" role="alert">
@@ -531,6 +538,9 @@
       </section>
     {/if}
 
+    {#if terminalOpened && detail.canTerminal}
+      <TerminalView {aid} {pid} {isDb} canQuery={detail.canQuery} visible={tab === 'terminal'} />
+    {/if}
     {#if tab === 'overview'}
       <section class="card">
         <h3>{isDb ? 'Database' : 'Source'}</h3>
@@ -726,6 +736,16 @@
             </li>
           {/each}
         </ul>
+        {#if detail.readiness && (detail.domains.length || detail.autoHost || detail.app.healthCheck || detail.app.imagePort)}
+          <div class="handover" class:off={detail.app.healthCheck === 'off'}>
+            <Icon name="refresh" size={16} />
+            <span>
+              <strong>Zero-downtime updates.</strong> {detail.readiness.summary}
+              {#if detail.readiness.needsDeploy}<span class="warn-inline">Deploy once to turn this on.</span>{/if}
+              {#if canDeploy && !ui.advanced}<span class="faint">Change it under Settings in Advanced view.</span>{/if}
+            </span>
+          </div>
+        {/if}
         {#if canDeploy}
         <form class="row" onsubmit={addDomain}>
           <label class="field host">
@@ -926,6 +946,9 @@
   .page.wide {
     max-width: 1400px;
   }
+  .page.fill {
+    flex: 1 1 auto;
+  }
   .card {
     display: flex;
     flex-direction: column;
@@ -1112,6 +1135,30 @@
     margin: 0;
     font-size: var(--sp-text-sm);
     overflow-wrap: anywhere;
+  }
+  .handover {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-space-2);
+    padding: var(--sp-space-3);
+    border-radius: var(--sp-radius-md, 8px);
+    background: var(--sp-bg-main);
+    color: var(--sp-text-muted);
+    font-size: var(--sp-text-sm);
+  }
+  .handover :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--sp-success, var(--sp-accent));
+  }
+  .handover.off :global(svg) {
+    color: var(--sp-warning);
+  }
+  .handover strong {
+    color: var(--sp-text);
+  }
+  .warn-inline {
+    color: var(--sp-warning);
   }
   .warn {
     margin: 0;

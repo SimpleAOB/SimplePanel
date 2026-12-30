@@ -437,6 +437,117 @@ else
 		"$SP_IMAGE" >/dev/null
 fi
 
+# ---- Owner recovery command ----------------------------------------------------
+# simplepanel-recover gets the owner back in after a lost password or phone.
+# It lives on the server, not in the image: SimplePanel only accepts it from
+# a root terminal on the server itself (see internal/hostproof).
+
+recover_cmd=/usr/local/sbin/simplepanel-recover
+mkdir -p /usr/local/sbin
+cat >"$recover_cmd.new" <<'RECOVER'
+#!/bin/sh
+# Recovers the SimplePanel owner's account: sets a new password, turns off
+# two-factor sign-in, or both. Written by the SimplePanel installer.
+#
+# Run it yourself in a terminal on the server: sudo simplepanel-recover
+# SimplePanel refuses it from containers, docker commands, cron and scripts.
+set -u
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+die() {
+	printf '%s\n' "$*" >&2
+	exit 1
+}
+
+[ "$(id -u)" -eq 0 ] || die "Run this as root: sudo simplepanel-recover"
+if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
+	die "This only works in a terminal on the server itself, not in a container."
+fi
+{ [ -t 0 ] && [ -t 1 ]; } || die "Run this yourself in a terminal on the server; scripts and pipes can't use it."
+
+dir=$(docker volume inspect --format '{{.Mountpoint}}' simplepanel-data 2>/dev/null) || dir=
+sock=$dir/recover.sock
+[ -n "$dir" ] && [ -S "$sock" ] ||
+	die "SimplePanel isn't running, or is too old for this command. Check it with: docker service ps simplepanel"
+
+# ask PATH [BODY]: one request. Sets reply to what follows "ok"; stops with
+# SimplePanel's message on an error. The body goes through a pipe, so a
+# password never shows up on a command line or on disk.
+ask() {
+	reply=$(printf '%s' "${2:-}" | curl -sS --max-time 40 --unix-socket "$sock" -X POST --data-binary @- \
+		-H "X-Recover-Pid: $$" -H "X-Recover-Name: ${name:-}" "http://simplepanel/$1") ||
+		die "Could not reach SimplePanel. Is it running? Check: docker service ps simplepanel"
+	case "$reply" in
+	ok | ok"$nl"*) reply=${reply#ok} reply=${reply#"$nl"} ;;
+	*) die "SimplePanel refused: ${reply#error: }" ;;
+	esac
+}
+nl='
+'
+
+# Prove this is a process on the server: take the name SimplePanel picks.
+# Only a process itself can change its name.
+ask begin
+name=$reply
+printf '%s' "$name" >/proc/$$/comm || die "Could not set this process's name."
+
+ask check
+owner=${reply%%"$nl"*}
+twofactor=${reply#*"$nl"}
+
+printf 'SimplePanel owner: %s (two-factor sign-in is %s)\n\n' "$owner" "$twofactor"
+what=password
+if [ "$twofactor" = on ]; then
+	printf '  1  Set a new password\n'
+	printf '  2  Turn off two-factor sign-in (lost phone)\n'
+	printf '  3  Both\n\n'
+	printf 'Choose 1, 2 or 3 (anything else cancels): '
+	read -r choice || choice=
+	case "$choice" in
+	1) what=password ;;
+	2) what=twofactor ;;
+	3) what=both ;;
+	*) die "Cancelled; nothing was changed." ;;
+	esac
+fi
+
+if [ "$what" = twofactor ]; then
+	printf 'This also signs %s out everywhere. Type yes to go on: ' "$owner"
+	read -r sure || sure=
+	[ "$sure" = yes ] || die "Cancelled; nothing was changed."
+	ask recover/twofactor
+	printf '\nTwo-factor sign-in is off. Sign in with your password, then turn it on again in Settings, Account.\n'
+	exit 0
+fi
+
+printf 'A new password signs %s out everywhere and revokes their API and AI tokens.\nPress Ctrl+C to cancel.\n\n' "$owner"
+saved=$(stty -g)
+trap 'stty "$saved"' EXIT
+trap 'exit 130' INT TERM HUP
+while :; do
+	stty -echo
+	printf 'New password (at least 10 characters): '
+	IFS= read -r pw || exit 1
+	printf '\nSame password again: '
+	IFS= read -r pw2 || exit 1
+	printf '\n'
+	stty "$saved"
+	if [ "$pw" != "$pw2" ]; then
+		printf "The passwords don't match. Try again.\n\n"
+	elif [ "$(printf '%s' "$pw" | wc -c)" -lt 10 ]; then
+		printf 'Use at least 10 characters.\n\n'
+	elif [ "$(printf '%s' "$pw" | wc -c)" -gt 72 ]; then
+		printf 'Use at most 72 characters.\n\n'
+	else
+		break
+	fi
+done
+ask "recover/$what" "$pw"
+printf '\nDone. Sign in as %s with the new password.\n' "$owner"
+RECOVER
+chmod 755 "$recover_cmd.new"
+mv -f "$recover_cmd.new" "$recover_cmd"
+
 # ---- Done --------------------------------------------------------------------
 
 info "Waiting for SimplePanel to start"
@@ -471,6 +582,10 @@ if printf '%s' "$setup_state" | grep -q '"needsSetup":true'; then
 fi
 if [ -n "$host_cap" ]; then
 	printf '\n  Memory: containers may use %s MB; %s MB is kept for the system.\n' "$host_cap" "$reserve_mb"
+fi
+# Images from before this command existed don't listen for it.
+if [ -S "$(docker volume inspect --format '{{.Mountpoint}}' simplepanel-data)/recover.sock" ]; then
+	printf '\n  Lost the owner password or phone later? Run  sudo simplepanel-recover  on this server.\n'
 fi
 printf '\n  Ports 80 and 443 must be reachable for domains and HTTPS.\n'
 printf '  Tip: set a panel domain in Settings, then firewall port %s.\n\n' "$SP_PORT"

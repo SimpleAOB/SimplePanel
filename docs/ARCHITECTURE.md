@@ -89,6 +89,17 @@ public address like any other client.
 - Updates use `update_config.order = start-first` with automatic rollback on
   failure. The new task starts before the old one stops, and Swarm's internal
   VIP load-balances between them, giving zero-downtime deploys.
+- Swarm only waits for "ready" if the task has a health check; without one,
+  the old task stops as soon as the new process starts, and visitors get 502s
+  until the app listens. So apps with a domain get a readiness check
+  (`internal/deploy/health.go`): the image's own `HEALTHCHECK` if it has one,
+  otherwise `cmd/spprobe`, a small static binary that checks the domain
+  ports (for apps without a domain, the image's EXPOSE port) accept connections (or, in advanced settings, that a health URL
+  answers 2xx/3xx). The panel copies it into the `simplepanel-probe` volume
+  with a helper container and mounts that read-only at `/.simplepanel` in
+  app containers, so it works in images with no shell or curl. Traefik
+  routers also get a `retry` middleware, so a request that hits the
+  hand-over (connection refused or reset) is tried again.
 - Databases use `stop-first` instead: two database processes must never
   share a data directory, so a database restarts briefly on redeploy.
 - Swarm VIPs need the `ip_vs` kernel module. On VPS kernels without it (some
@@ -538,12 +549,56 @@ similar to deploy). Code: `internal/deploy/dbquery.go`, `mongoparse.go`,
   its text. History is per user (last 100); saved queries are shared per
   database.
 
+## Web terminal
+
+A shell in a running container, on every service's **Terminal** tab. Code:
+`internal/docker/terminal.go`, `internal/deploy/terminal.go`,
+`internal/api/terminal.go`, `web/src/components/TerminalView.svelte`
+(xterm.js, loaded only when the tab is opened).
+
+- **How:** the browser opens a WebSocket; the panel starts a Docker exec
+  with a terminal and copies bytes both ways. bash is used if the image has
+  it, else sh. The shell runs as the image's user (root is an Advanced
+  option), inside the container's own memory and CPU limits.
+- **Who:** browser sessions only, never API tokens (a shell can read every
+  secret of its service) and so never the MCP server or the CLI. Owners and
+  admins always; developers need the "Open terminals" permission
+  (`users.terminal`, off by default) and Deploy access to the project.
+  Viewers never. The session, role and permission are checked again every 5
+  seconds, and an open terminal ends as soon as any of them is gone.
+- **Origin check:** the WebSocket is refused unless its `Origin` is the
+  panel's own address. Session cookies are also sent for requests from apps
+  on sibling subdomains, and WebSockets skip CORS.
+- **Only app containers:** the container is looked up from the service, never
+  taken from the browser, and must carry that service's Swarm label.
+  Containers that are privileged, share the server's processes or have a
+  server folder (such as the Docker socket) mounted are refused, so a
+  terminal can't reach SimplePanel's own container or commands meant for
+  the server's own shell.
+- **Clean-up:** Docker leaves an exec running when its connection closes, so
+  the start script reports the shell's process ID first and the panel ends
+  that shell on disconnect (hang-up, then kill). SimplePanel shutting down
+  ends all terminals too.
+- **Limits:** 5 terminals per user and 20 in total; closed after 30 minutes
+  without input or output, or after 12 hours.
+- **Activity log:** opening and closing, with who, where and how long. What
+  is typed is not recorded, because it can contain passwords.
+
 ## Security model
 
 - **First-run setup:** the first visitor creates the admin account. Until that
   happens, the install script prints the panel URL so the owner can claim it
   immediately. Setup is locked once an admin exists.
 - **Passwords:** bcrypt (cost 12), minimum length 10.
+- **Two-factor sign-in:** optional per user (Settings → Account): TOTP codes
+  (RFC 6238, one step of clock drift) or ten one-time backup codes, stored as
+  hashes. No session exists until the code is right, a code works once, and
+  five wrong codes lock the account's second step for 15 minutes. Password
+  reset links don't skip it. Turning it on takes the password; turning it off
+  or making new backup codes takes the password and a code. Admins can turn it
+  off for other users, never for the owner. API tokens are separate
+  credentials and don't ask for a code.
+- **Owner recovery:** see [below](#owner-recovery).
 - **Sessions:** 256-bit random tokens, stored server-side as SHA-256 hashes;
   cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` when served over HTTPS.
 - **CSRF:** `SameSite=Strict` cookie plus a required `X-SimplePanel` header on
@@ -567,6 +622,41 @@ similar to deploy). Code: `internal/deploy/dbquery.go`, `mongoparse.go`,
   domain, it is reachable over HTTPS through Traefik and port 3000 can be
   closed with the firewall.
 
+### Owner recovery
+
+`sudo simplepanel-recover` sets a new owner password, turns off the owner's
+two-factor sign-in, or both. The installer writes it to
+`/usr/local/sbin` on the server; the image has no such command. It talks to
+the panel over a Unix socket in the panel's data volume (mode 0600), so it is
+not part of the HTTP API and no port, session, token or AI can reach it.
+
+The panel then checks where the caller runs (`internal/hostproof`). It hands
+out a random name, the script gives its own process that name (the kernel
+lets only a process rename itself), and the panel looks that process up in
+the server's `/proc`, which the installer mounts read-only. The process must
+be root, have a terminal, be in the server's own PID namespace, and neither
+it nor any parent may be in a container's cgroup or below a container
+runtime. That is checked again on every step.
+
+| From | Result |
+| --- | --- |
+| A root terminal on the server (SSH or console) | works |
+| `docker exec`, `docker run`, also with the socket or data volume mounted | refused |
+| `docker run --pid=host --privileged`, also through `nsenter` | refused |
+| Panel cron jobs, the API, MCP, app containers | refused |
+| Host cron, scripts and `ssh server command` without a terminal | refused |
+
+**What this can't stop:** someone who already has root on the server, or
+unrestricted access to Docker's socket, which amounts to the same. They can
+replace SimplePanel, edit its database, or use Docker to change the server
+until a process of theirs passes as a login. The checks keep the command from
+being a shortcut; they don't take root away from root.
+
+Every use signs the owner out everywhere, is in the activity log and sends
+the "Owner sign-in recovered on the server" notification to channels that
+have it selected. A new password also revokes the owner's API tokens, as
+password reset links do.
+
 ## Install
 
 ```
@@ -579,7 +669,8 @@ The script:
 3. Initialises Swarm (`docker swarm init`) if needed.
 4. Creates the `simplepanel` overlay network and volumes.
 5. Starts the `simplepanel` and `simplepanel-traefik` services.
-6. Prints the panel URL.
+6. Adds the `simplepanel-recover` command.
+7. Prints the panel URL.
 
 Re-running the script upgrades SimplePanel in place.
 
@@ -629,6 +720,8 @@ internal/update/      in-panel updates: release check, verify, Swarm hand-over
 internal/api/         HTTP handlers, auth, middleware
 internal/cron/        cron job scheduler
 internal/gitprovider/ GitHub App and GitLab API clients, webhook parsing
+internal/twofactor/   authenticator codes, backup codes, QR code
+internal/hostproof/   checks that recovery runs in a terminal on the server
 internal/docker/      minimal Docker Engine API client
 internal/deploy/      git clone + build + service create/update
 internal/proxy/       Traefik dynamic config writer
@@ -648,4 +741,3 @@ Dockerfile            builds the SimplePanel image
   deploy keys)
 - Builds without a Dockerfile (Nixpacks)
 - Multi-node clusters with a built-in registry
-- Two-factor sign-in

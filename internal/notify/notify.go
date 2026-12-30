@@ -49,6 +49,7 @@ const (
 	UpdateFailed     = "panel.update_failed"
 	DockerDown       = "docker.down"
 	DockerRecovered  = "docker.recovered"
+	OwnerRecovered   = "owner.recovered"
 	Test             = "test"
 )
 
@@ -78,6 +79,7 @@ var EventTypes = []EventType{
 	{UpdateFailed, "SimplePanel update failed", true},
 	{DockerDown, "Docker not responding", true},
 	{DockerRecovered, "Docker responding again", true},
+	{OwnerRecovered, "Owner sign-in recovered on the server", true},
 }
 
 func validEvent(e string) bool {

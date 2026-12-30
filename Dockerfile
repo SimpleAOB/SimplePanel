@@ -18,6 +18,8 @@ COPY internal ./internal
 COPY --from=ui /src/internal/web/dist ./internal/web/dist
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/simplepanel ./cmd/simplepanel
+# The readiness check copied into app containers (see internal/deploy/health.go).
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/spprobe ./cmd/spprobe
 
 # ---- Runtime ----
 # Alpine provides git (for Git deploys), ssh (for deploy keys), CA certificates
@@ -25,6 +27,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"
 FROM alpine:3.22
 RUN apk add --no-cache git openssh-client ca-certificates tzdata iptables
 COPY --from=server /out/simplepanel /usr/local/bin/simplepanel
+COPY --from=server /out/spprobe /usr/local/lib/simplepanel/spprobe
 VOLUME /data
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

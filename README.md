@@ -40,6 +40,25 @@ back. Turn on Advanced view for automatic updates at an hour you choose.
 
 Example: `curl -fsSL … | sudo ACME_EMAIL=you@example.com sh`
 
+### Two-factor sign-in and getting back in
+
+Turn on two-factor sign-in under **Settings → Account**: signing in then
+takes a code from an authenticator app as well as your password. Save the
+backup codes it gives you; each one signs you in once without your phone.
+
+If the owner's password or phone is lost, open a terminal on the server
+itself and run:
+
+```sh
+sudo simplepanel-recover
+```
+
+It sets a new password, turns off two-factor sign-in, or both. It only works
+in a root terminal on the server: SimplePanel refuses it from containers and
+docker commands. Servers installed before this command existed get it by
+running the install command again. Other users can ask an admin for a new
+password link, or to turn off their two-factor sign-in.
+
 ## What you can do in v0.1
 
 - **Deploy from Git**: any public or private (token) HTTPS repository. With
@@ -90,7 +109,8 @@ Example: `curl -fsSL … | sudo ACME_EMAIL=you@example.com sh`
   bucket** lists backups made by another server, for moving to a new one.
 - **Monitoring**: CPU, memory, disk and network history for the server and
   every service, from 1 hour to 30 days, with no extra containers. Alerts
-  when usage stays high, and when a service keeps crashing.
+  when usage stays high, and when a service keeps crashing. Switch a
+  project's overview to **Graphs** to see all its services at once.
 - **Users and roles**: invite people with a link. **Owner** and **Admin**
   manage everything; **Developers** create, configure and deploy in the
   projects you pick; **Viewers** only look. Every change is in the
@@ -128,6 +148,14 @@ read-only. Re-run the install command to add it to an existing install.
 - **API and CLI**: a REST API with Bearer tokens and the `sp` command-line
   tool for scripts and CI (`sp deploy shop/web --wait`). See
   [docs/API.md](docs/API.md).
+
+## Web terminal
+
+Every running app and database has a **Terminal** tab with a shell inside its
+container, so you don't need SSH to look at files or run a one-off command.
+Owners and admins can use it right away; developers need the **Open
+terminals** permission (**Settings → Users**). API tokens and AI assistants
+can't open terminals.
 
 ## Keeping the server responsive
 

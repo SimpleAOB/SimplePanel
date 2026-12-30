@@ -54,9 +54,30 @@ type userInput struct {
 	// DBQuery gives a Developer or Viewer the database Query tab
 	// (read-only). Owners and admins always have it.
 	DBQuery bool `json:"dbQuery"`
+	// Terminal lets a Developer open a shell in their projects' containers.
+	Terminal bool `json:"terminal"`
 }
 
-// validate checks the role and per-project access and returns the access
+// mayTerminal is whether to store the terminal permission: admins have it
+// anyway, and it means nothing for someone who is only ever a viewer.
+func (in *userInput) mayTerminal() bool {
+	if !in.Terminal {
+		return false
+	}
+	if in.Role == store.RoleDeveloper {
+		return true
+	}
+	if in.Role == store.RoleViewer {
+		for _, role := range in.Access {
+			if role == store.RoleDeveloper {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateUserInput checks the role and per-project access and returns the access
 // map keyed by project id.
 func (s *Server) validateUserInput(r *http.Request, in *userInput) (map[int64]string, error) {
 	switch in.Role {
@@ -127,6 +148,11 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, u *store.Use
 		s.storeErr(w, err)
 		return
 	}
+	if err := s.store.SetUserTerminal(r.Context(), nu.ID, in.mayTerminal()); err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	nu.Terminal = in.mayTerminal()
 	nu.DBQuery = in.DBQuery && in.Role != store.RoleAdmin
 	tok, err := s.store.CreateInvite(r.Context(), nu.ID, store.InviteKind, inviteTTL)
 	if err != nil {
@@ -183,6 +209,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, u *store.Use
 		return
 	}
 	if err := s.store.SetUserDBQuery(r.Context(), t.ID, in.DBQuery && in.Role != store.RoleAdmin); err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	if err := s.store.SetUserTerminal(r.Context(), t.ID, in.mayTerminal()); err != nil {
 		s.storeErr(w, err)
 		return
 	}
@@ -262,10 +292,16 @@ func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "this link is invalid or has expired; ask an admin for a new one")
 		return
 	}
+	s.log.Info("password set from link", "user", nu.Username)
+	if nu.TwoFactor {
+		// The link stands in for the password only: signing in still
+		// takes a code.
+		writeJSON(w, 200, map[string]any{"username": nu.Username, "signInNeeded": true})
+		return
+	}
 	if err := s.setSession(w, r, nu.ID); err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("password set from link", "user", nu.Username)
 	writeJSON(w, 200, nu)
 }

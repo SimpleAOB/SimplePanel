@@ -57,6 +57,11 @@ type exportService struct {
 	Registry   string `json:"registry,omitempty"`
 	AutoDomain *bool  `json:"autoDomain,omitempty"` // only exported when turned off
 	HTTPPort   int    `json:"httpPort,omitempty"`
+	// Zero-downtime update settings, only when changed from the defaults.
+	HealthCheck string `json:"healthCheck,omitempty"`
+	HealthPath  string `json:"healthPath,omitempty"`
+	HealthStart int    `json:"healthStart,omitempty"`
+	StopGrace   int    `json:"stopGrace,omitempty"`
 }
 
 type exportGit struct {
@@ -84,7 +89,8 @@ const envExportSessionOnly = "exports with environment variable values can only 
 
 func (s *Server) exportService(r *http.Request, a *store.App, withEnv bool) (exportService, error) {
 	es := exportService{Name: a.Name, Type: orApp(a.Kind), Image: a.Image,
-		CPULimit: a.CPULimit, MemoryMB: a.MemoryMB, Command: a.Command, Ports: a.Ports, HTTPPort: a.HTTPPort}
+		CPULimit: a.CPULimit, MemoryMB: a.MemoryMB, Command: a.Command, Ports: a.Ports, HTTPPort: a.HTTPPort,
+		HealthCheck: a.HealthCheck, HealthPath: a.HealthPath, HealthStart: a.HealthStart, StopGrace: a.StopGrace}
 	if !a.AutoDomain && !a.IsDatabase() {
 		off := false
 		es.AutoDomain = &off
@@ -312,6 +318,8 @@ func planService(es exportService, projectID int64, projectName string) (*planne
 	if es.HTTPPort != 0 {
 		in.HTTPPort = &es.HTTPPort
 	}
+	in.HealthCheck, in.HealthPath = &es.HealthCheck, &es.HealthPath
+	in.HealthStart, in.StopGrace = &es.HealthStart, &es.StopGrace
 	if es.Env != nil {
 		in.Env = *es.Env
 	}

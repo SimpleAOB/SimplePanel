@@ -16,6 +16,9 @@ import (
 	"github.com/SimpleAOB/SimplePanel/internal/store"
 )
 
+// lastServer is the Server behind the last newTestServer.
+var lastServer *Server
+
 func newTestServer(t *testing.T) (*httptest.Server, *http.Client) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -26,7 +29,8 @@ func newTestServer(t *testing.T) (*httptest.Server, *http.Client) {
 	dc := docker.New(filepath.Join(t.TempDir(), "no.sock"))
 	dm := deploy.NewManager(deploy.Config{Network: "simplepanel", ProxyDir: t.TempDir(), WorkDir: t.TempDir()}, st, dc, log)
 	ui := fstest.MapFS{"index.html": {Data: []byte("<html>ui</html>")}}
-	ts := httptest.NewServer(New(st, dc, dm, ui, log, "test").Handler())
+	lastServer = New(st, dc, dm, ui, log, "test")
+	ts := httptest.NewServer(lastServer.Handler())
 	t.Cleanup(ts.Close)
 	jar, _ := cookiejar.New(nil)
 	return ts, &http.Client{Jar: jar}

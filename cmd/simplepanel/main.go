@@ -55,6 +55,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 {
+		// Nothing else is run through this binary: in particular, there is
+		// no command to recover the owner's account from inside a container.
+		fmt.Fprintf(os.Stderr, "simplepanel: unknown command %q. To recover the owner's account, run \"sudo simplepanel-recover\" in a terminal on the server itself.\n", os.Args[1])
+		os.Exit(2)
+	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
 		log.Error("fatal", "err", err)
@@ -123,6 +129,7 @@ func run(log *slog.Logger) error {
 		HelperImage:  env("SP_HELPER_IMAGE", deploy.DefaultHelperImage),
 		PublicImage:  env("SP_PUBLIC_IMAGE", ""),
 		HostProc:     hostProc(),
+		ProbeBin:     env("SP_PROBE_BIN", "/usr/local/lib/simplepanel/spprobe"),
 	}, st, dc, log)
 
 	notifier := notify.New(st, log)
@@ -230,6 +237,11 @@ func run(log *slog.Logger) error {
 	cleaner.Start(ctx)
 	srv.UseCleanup(cleaner)
 
+	// Not fatal: the panel works without it, only simplepanel-recover doesn't.
+	if err := srv.ServeRecovery(ctx, filepath.Join(dataDir, "recover.sock"), hostProc()); err != nil {
+		log.Warn("owner recovery is unavailable", "err", err)
+	}
+
 	hs := &http.Server{
 		Addr:              listen,
 		Handler:           srv.Handler(),
@@ -253,6 +265,9 @@ func run(log *slog.Logger) error {
 		log.Info("shutting down")
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		// Shutdown doesn't know about WebSockets: end the shells first, so
+		// none is left running in a container.
+		srv.CloseTerminals(sctx)
 		_ = hs.Shutdown(sctx)
 	}
 	return nil
