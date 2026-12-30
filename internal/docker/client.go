@@ -182,6 +182,7 @@ type Info struct {
 	NCPU          int
 	MemTotal      int64
 	DockerRootDir string
+	Architecture  string // e.g. "x86_64"
 	Swarm         struct {
 		LocalNodeState   string
 		ControlAvailable bool
@@ -305,7 +306,9 @@ func (c *Client) ImageID(ctx context.Context, ref string) (string, error) {
 
 // ImageOrigin is where a local image came from, as far as builds care.
 type ImageOrigin struct {
-	OnBuild bool // it carries ONBUILD instructions
+	OnBuild  bool     // it carries ONBUILD instructions
+	Triggers []string // those instructions
+	Env      []string // variables it sets, KEY=value
 }
 
 // ImageOrigin inspects a local image.
@@ -313,12 +316,13 @@ func (c *Client) ImageOrigin(ctx context.Context, ref string) (ImageOrigin, erro
 	var img struct {
 		Config struct {
 			OnBuild []string
+			Env     []string
 		}
 	}
 	if err := c.doJSON(ctx, http.MethodGet, "/images/"+url.PathEscape(ref)+"/json", nil, nil, &img); err != nil {
 		return ImageOrigin{}, err
 	}
-	return ImageOrigin{OnBuild: len(img.Config.OnBuild) > 0}, nil
+	return ImageOrigin{OnBuild: len(img.Config.OnBuild) > 0, Triggers: img.Config.OnBuild, Env: img.Config.Env}, nil
 }
 
 // BuildOptions configures an image build.
@@ -333,6 +337,13 @@ type BuildOptions struct {
 	// MemoryMB caps the memory of the build's containers (0: no cap), so
 	// a hungry build can't take the server down with it.
 	MemoryMB int
+	// CPUs caps the processor time of the build's containers (0: no cap).
+	CPUs float64
+	// CPUShares is their weight when the processor is busy (0: Docker's
+	// default, 1024, which is what services get).
+	CPUShares int
+	// Network is the network the build's containers join (default: Docker's).
+	Network string
 }
 
 // ImageBuild builds an image from a tar build context.
@@ -348,6 +359,16 @@ func (c *Client) ImageBuild(ctx context.Context, tarCtx io.Reader, opt BuildOpti
 		mem := strconv.FormatInt(int64(opt.MemoryMB)<<20, 10)
 		q.Set("memory", mem)
 		q.Set("memswap", mem) // no swap on top: swapping builds stall the server
+	}
+	if opt.CPUs > 0 {
+		q.Set("cpuperiod", "100000")
+		q.Set("cpuquota", strconv.Itoa(int(opt.CPUs*100000)))
+	}
+	if opt.CPUShares > 0 {
+		q.Set("cpushares", strconv.Itoa(opt.CPUShares))
+	}
+	if opt.Network != "" {
+		q.Set("networkmode", opt.Network)
 	}
 	if len(opt.BuildArgs) > 0 {
 		b, _ := json.Marshal(opt.BuildArgs)
@@ -408,6 +429,9 @@ type Network struct {
 	ID         string
 	Name       string
 	Attachable bool
+	Driver     string
+	EnableIPv6 bool
+	Options    map[string]string
 	Labels     map[string]string
 	IPAM       struct {
 		Config []IPAMConfig
@@ -433,6 +457,14 @@ func (c *Client) NetworkCreate(ctx context.Context, name string, labels map[stri
 		}
 	}
 	return err
+}
+
+// BridgeCreate creates a network of this server only (a Linux bridge), IPv4
+// only, with the given driver options.
+func (c *Client) BridgeCreate(ctx context.Context, name string, labels, options map[string]string) error {
+	body := map[string]any{"Name": name, "Driver": "bridge", "Labels": labels, "Options": options,
+		"EnableIPv6": false, "CheckDuplicate": true}
+	return c.doJSON(ctx, http.MethodPost, "/networks/create", nil, body, nil)
 }
 
 // Networks lists every network.

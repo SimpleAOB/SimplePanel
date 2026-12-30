@@ -174,17 +174,6 @@ func (m *Manager) memoryLimitMB(app *store.App) int {
 	return c.EffectiveMB(app)
 }
 
-// buildMemoryMB caps image builds: a build (npm install, compilers) is
-// often the hungriest thing a small server runs. Builds may use what
-// services may use, at least 512 MB.
-func (m *Manager) buildMemoryMB() int {
-	c, ok := m.capacity()
-	if !ok {
-		return 0
-	}
-	return max(c.AvailableMB, 512)
-}
-
 // Usage is what services are set to use, for capacity checks.
 type Usage struct {
 	CommittedMB int // sum of limits of services that should be running

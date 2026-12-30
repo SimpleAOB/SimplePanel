@@ -47,6 +47,14 @@ func main() {
 		runPublicProxy()
 		return
 	}
+	if len(os.Args) > 2 && os.Args[1] == "build-fetch" {
+		// Runs in a helper container on a build's fenced network.
+		if err := deploy.BuildFetch(os.Args[2], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 {
 		// Nothing else is run through this binary: in particular, there is
 		// no command to recover the owner's account from inside a container.

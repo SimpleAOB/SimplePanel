@@ -132,6 +132,8 @@ func (s *Server) Handler() http.Handler {
 	a("GET /api/system", s.system)
 	a("GET /api/capacity", s.getCapacity)
 	a("PUT /api/capacity/settings", s.putCapacitySettings)
+	a("GET /api/builds/settings", s.getBuildLimits)
+	a("PUT /api/builds/settings", s.putBuildLimits)
 	a("GET /api/cleanup", s.getCleanup)
 	a("PUT /api/cleanup/settings", s.putCleanupSettings)
 	a("POST /api/cleanup/run", s.runCleanup)

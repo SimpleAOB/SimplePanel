@@ -163,20 +163,37 @@ type RunOptions struct {
 	Cmd    []string
 	Env    []string
 	Mounts []Mount
+	// Entrypoint replaces the image's own.
+	Entrypoint []string
+	// Network is the network to join (default: none). "host" is the
+	// server's own network.
+	Network string
+	CapAdd  []string
+	// NoLog keeps the output out of Docker's log files.
+	NoLog bool
 }
 
-// RunContainer runs a helper container to completion with no network,
+// RunContainer runs a helper container to completion, with no network
+// unless opt names one,
 // streaming stdin into it and its output out, then removes it.
 func (c *Client) RunContainer(ctx context.Context, opt RunOptions, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	network := opt.Network
+	if network == "" {
+		network = "none"
+	}
+	host := map[string]any{
+		"Mounts": opt.Mounts, "NetworkMode": network, "AutoRemove": false, "CapAdd": opt.CapAdd,
+		"SecurityOpt": []string{"no-new-privileges"}, "CapDrop": []string{"NET_RAW", "MKNOD", "AUDIT_WRITE"},
+	}
+	if opt.NoLog {
+		host["LogConfig"] = map[string]any{"Type": "none"}
+	}
 	body := map[string]any{
-		"Image": opt.Image, "Cmd": opt.Cmd, "Env": opt.Env,
+		"Image": opt.Image, "Cmd": opt.Cmd, "Env": opt.Env, "Entrypoint": opt.Entrypoint,
 		"AttachStdin": stdin != nil, "OpenStdin": stdin != nil, "StdinOnce": stdin != nil,
 		"AttachStdout": true, "AttachStderr": true, "Tty": false,
-		"Labels": map[string]string{"simplepanel.managed": "true", "simplepanel.helper": "true"},
-		"HostConfig": map[string]any{
-			"Mounts": opt.Mounts, "NetworkMode": "none", "AutoRemove": false,
-			"SecurityOpt": []string{"no-new-privileges"}, "CapDrop": []string{"NET_RAW", "MKNOD", "AUDIT_WRITE"},
-		},
+		"Labels":     map[string]string{"simplepanel.managed": "true", "simplepanel.helper": "true"},
+		"HostConfig": host,
 	}
 	var created struct{ Id string }
 	if err := c.doJSON(ctx, http.MethodPost, "/containers/create", nil, body, &created); err != nil {

@@ -22,9 +22,10 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/spprobe ./cmd/spprobe
 
 # ---- Runtime ----
-# Alpine provides git (for Git deploys), ssh (for deploy keys) and CA certificates.
+# Alpine provides git (for Git deploys), ssh (for deploy keys), CA certificates
+# and iptables (to keep builds off the private network).
 FROM alpine:3.22
-RUN apk add --no-cache git openssh-client ca-certificates tzdata
+RUN apk add --no-cache git openssh-client ca-certificates tzdata iptables
 COPY --from=server /out/simplepanel /usr/local/bin/simplepanel
 COPY --from=server /out/spprobe /usr/local/lib/simplepanel/spprobe
 VOLUME /data
