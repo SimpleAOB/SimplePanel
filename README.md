@@ -143,7 +143,11 @@ Swarm stop answering and even SSH hangs. SimplePanel guards against it:
   installer caps all containers together below that (a systemd slice, which
   may also use at most half that much swap), adds a 2 GB swap file when there
   is none and tunes the kernel to keep memory free. Image builds are capped
-  too.
+  too, and give way to running apps.
+- **Builds are fenced off.** Builds run in temporary containers that can use
+  the internet but never the server's private network, your other containers
+  or your databases. CPU, memory and time limits are under Settings >
+  Monitoring.
 - **Deploys wait when memory is nearly full** (90%), unless an owner or
   admin confirms.
 - **If Docker stops answering** (or Swarm is stuck while Docker still

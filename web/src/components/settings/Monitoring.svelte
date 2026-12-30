@@ -3,6 +3,7 @@
   import { api } from '../../lib/api.js';
   import { ui } from '../../lib/state.svelte.js';
   import ServerMemory from './ServerMemory.svelte';
+  import Builds from './Builds.svelte';
   import DiskCleanup from './DiskCleanup.svelte';
 
   let s = $state(null);
@@ -50,6 +51,8 @@
 </section>
 
 <ServerMemory />
+
+<Builds />
 
 <DiskCleanup />
 

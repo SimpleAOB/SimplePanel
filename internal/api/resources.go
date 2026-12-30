@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 
@@ -188,4 +189,47 @@ func (s *Server) memoryPressure() error {
 func hostCapMB() int {
 	n, _ := strconv.Atoi(os.Getenv("SP_MEMORY_CAP_MB"))
 	return max(n, 0)
+}
+
+// buildLimitsState describes the limits on image builds.
+func (s *Server) buildLimitsState(ctx context.Context) map[string]any {
+	set := deploy.LoadBuildSettings(ctx, s.store)
+	total, auto := 0, 0
+	if c, ok := s.capacity(ctx); ok {
+		total, auto = c.MemTotalMB, c.AutoBuildMemoryMB()
+	}
+	return map[string]any{
+		"settings": set,
+		// What builds run with now; cpus 0 is every core, memoryMb 0 no limit.
+		"effective":    set.Effective(auto),
+		"autoMemoryMb": auto,
+		"server":       map[string]any{"cpus": runtime.NumCPU(), "memTotalMb": total},
+	}
+}
+
+func (s *Server) getBuildLimits(w http.ResponseWriter, r *http.Request, u *store.User) {
+	if !requireAdmin(w, u) {
+		return
+	}
+	writeJSON(w, 200, s.buildLimitsState(r.Context()))
+}
+
+func (s *Server) putBuildLimits(w http.ResponseWriter, r *http.Request, u *store.User) {
+	if !requireAdmin(w, u) {
+		return
+	}
+	// Fields left out keep their value.
+	in := deploy.LoadBuildSettings(r.Context(), s.store)
+	if !readJSON(w, r, &in) {
+		return
+	}
+	total := 0
+	if mi, ok := s.memoryNow(); ok {
+		total = int(mi.Total >> 20)
+	}
+	if err := deploy.SaveBuildSettings(r.Context(), s.store, in, total); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, s.buildLimitsState(r.Context()))
 }

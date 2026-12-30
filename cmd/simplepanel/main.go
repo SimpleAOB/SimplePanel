@@ -47,6 +47,14 @@ func main() {
 		runPublicProxy()
 		return
 	}
+	if len(os.Args) > 2 && os.Args[1] == "build-fetch" {
+		// Runs in a helper container on a build's fenced network.
+		if err := deploy.BuildFetch(os.Args[2], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
 		log.Error("fatal", "err", err)

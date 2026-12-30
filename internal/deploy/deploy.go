@@ -58,7 +58,8 @@ type Manager struct {
 	mu       sync.Mutex
 	appLocks map[int64]*sync.Mutex
 	queued   map[int64]int64 // app ID -> deployment waiting to start
-	builds   chan struct{}   // limits concurrent builds
+	builds   buildSlots      // limits concurrent builds
+	fenceMu  sync.Mutex      // serialises build network setup
 	proxyMu  sync.Mutex
 	netMu    sync.Mutex // serialises project network creation
 	runsMu   sync.Mutex // serialises launch bookkeeping (see runs.go)
@@ -79,7 +80,7 @@ type Manager struct {
 }
 
 func NewManager(cfg Config, st *store.Store, dc *docker.Client, log *slog.Logger) *Manager {
-	return &Manager{cfg: cfg, store: st, docker: dc, log: log, appLocks: map[int64]*sync.Mutex{}, queued: map[int64]int64{}, builds: make(chan struct{}, 2)}
+	return &Manager{cfg: cfg, store: st, docker: dc, log: log, appLocks: map[int64]*sync.Mutex{}, queued: map[int64]int64{}}
 }
 
 func (m *Manager) lockApp(id int64) *sync.Mutex {
@@ -198,7 +199,10 @@ func (m *Manager) run(appID, depID int64) {
 	}
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	// Builds have their own, configurable time limit (see buildGit); this
+	// one also covers waiting for a turn, pulling and starting.
+	limits := m.buildLimits(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute+2*time.Duration(limits.Minutes)*time.Minute)
 	defer cancel()
 	bg := context.Background()
 
@@ -462,12 +466,28 @@ func (m *Manager) pullImage(ctx context.Context, app *store.App, auth *docker.Re
 }
 
 func (m *Manager) buildGit(ctx context.Context, app *store.App, depID int64, lb *logBuf) (string, error) {
-	select {
-	case m.builds <- struct{}{}:
-		defer func() { <-m.builds }()
-	case <-ctx.Done():
-		return "", ctx.Err()
+	slot, err := m.builds.take(ctx, func() int { return m.buildLimits(ctx).Concurrent }, func() { lb.Printf("Waiting for another build to finish") })
+	if err != nil {
+		return "", err
 	}
+	defer m.builds.release(slot)
+	limits := m.buildLimits(ctx)
+	bctx, cancel := context.WithTimeout(ctx, time.Duration(limits.Minutes)*time.Minute)
+	defer cancel()
+	tag, err := m.buildInSlot(bctx, app, depID, slot, limits, lb)
+	if err != nil {
+		if errors.Is(bctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("the build was stopped after %s, its time limit (owners and admins can change it under Settings > Monitoring > Builds)", minutes(limits.Minutes))
+		}
+		if limits.MemoryMB > 0 && strings.Contains(err.Error(), "returned a non-zero code: 137") {
+			return "", fmt.Errorf("%w. The build probably ran out of its %d MB of memory (owners and admins can change the limit under Settings > Monitoring > Builds)", err, limits.MemoryMB)
+		}
+		return "", err
+	}
+	return tag, nil
+}
+
+func (m *Manager) buildInSlot(ctx context.Context, app *store.App, depID int64, slot int, limits BuildLimits, lb *logBuf) (string, error) {
 	dir, err := os.MkdirTemp(m.cfg.WorkDir, "build-*")
 	if err != nil {
 		return "", err
@@ -559,14 +579,19 @@ func (m *Manager) buildGit(ctx context.Context, app *store.App, depID int64, lb 
 	for _, r := range regs {
 		lb.addSecret(r.Password)
 	}
-	buildMem := m.buildMemoryMB()
-	if buildMem > 0 {
-		lb.Printf("Build memory limit: %d MB", buildMem)
+	lb.Printf("Build limits: %s", limits)
+	network, err := m.buildFence(ctx, slot)
+	if err != nil {
+		return "", fmt.Errorf("couldn't cut the build off from the private network, so it wasn't started: %w", err)
+	}
+	if dockerfile, err = m.guardBuild(ctx, ctxDir, dockerfile, network, regs, lb); err != nil {
+		return "", err
 	}
 	build := func(noPull bool) error {
 		pr, pw := io.Pipe()
 		go func() { pw.CloseWithError(tarDir(ctxDir, pw)) }()
-		err := m.docker.ImageBuild(ctx, pr, docker.BuildOptions{Tag: tag, Dockerfile: dockerfile, NoPull: noPull, Registries: regs, MemoryMB: buildMem}, lb)
+		err := m.docker.ImageBuild(ctx, pr, docker.BuildOptions{Tag: tag, Dockerfile: dockerfile, NoPull: noPull, Registries: regs,
+			MemoryMB: limits.MemoryMB, CPUs: limits.CPUs, CPUShares: buildCPUShares, Network: network}, lb)
 		pr.Close()
 		return err
 	}

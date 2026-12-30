@@ -171,6 +171,38 @@ Base images are refreshed on every build for security updates. If the
 registry refuses (for example a Docker Hub rate limit), the build is retried
 with the images already on the server.
 
+**Build isolation** (`internal/deploy/buildnet.go`, `dockerfile.go`). Every
+build step runs in a temporary container that is removed afterwards. Builds
+run code from the repository and its packages, so they get the internet but
+never the private network:
+
+- Each build slot has its own bridge network (`sp-build0`, `sp-build1`, ...),
+  so builds running at the same time can't reach each other.
+- Before every build, a helper container (the panel's own image, on the host
+  network with only `NET_ADMIN` added) loads iptables rules that drop
+  anything a build sends to a private, link-local or shared address or to
+  the server itself: other containers, databases with public access, the
+  panel's port, the server's private network, a cloud metadata service. If
+  the rules can't be loaded, the build doesn't start. They sit in the
+  `mangle` table so Docker, ufw and similar tools don't remove them.
+- Ports 80 and 443 on a public address of the server stay reachable, as from
+  anywhere on the internet: a site build may call an API hosted on the same
+  server by its domain.
+- `ADD <url>` in a Dockerfile is downloaded by the Docker daemon, outside any
+  container. SimplePanel downloads the file from inside the build network
+  instead and turns the line into a `COPY`. A base image with an `ONBUILD
+  ADD` that may download something, or an `ADD` whose source can't be worked
+  out, stops the build.
+- Not covered: base images are pulled by Docker itself, so a `FROM` that
+  names a registry on the private network still works. Builds also share the
+  server's kernel, like any container.
+
+There is no switch to turn this off. Limits are settings (Settings >
+Monitoring > Builds, stored under `build_limits`): CPU (automatic: every
+core, at a quarter of a service's weight when the processor is busy), memory
+(automatic: what services may use, at least 512 MB), time (automatic: 30
+minutes) and how many builds run at once (automatic: 2).
+
 ### Private registries
 Owners and admins save registry logins (username + access token) under
 Settings > Registries; Docker's `/auth` endpoint checks each one before it is
