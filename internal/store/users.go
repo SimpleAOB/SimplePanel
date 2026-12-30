@@ -69,7 +69,10 @@ type User struct {
 	Pending     bool   `json:"pending"` // invited, no password set yet
 	// DBQuery lets a Developer or Viewer use the database Query tab
 	// (read-only). Owners and admins can always.
-	DBQuery   bool  `json:"dbQuery"`
+	DBQuery bool `json:"dbQuery"`
+	// Terminal lets a Developer open a shell in the running containers of
+	// the projects they can change. Owners and admins can always.
+	Terminal  bool  `json:"terminal"`
 	CreatedAt int64 `json:"createdAt"`
 
 	// Scope caps what the request may do when it comes from an API token
@@ -85,16 +88,23 @@ func (u *User) CanQueryDatabases() bool {
 	return u != nil && (u.Role == RoleOwner || u.Role == RoleAdmin || u.DBQuery)
 }
 
+// CanOpenTerminal reports whether the user may open a shell in containers
+// (project access is checked separately). A shell sees every secret of its
+// service, so API tokens never can, whoever made them.
+func (u *User) CanOpenTerminal() bool {
+	return u != nil && u.Token == nil && u.Scope == "" && (u.Role == RoleOwner || u.Role == RoleAdmin || u.Terminal)
+}
+
 // IsAdmin reports whether the user may change server settings and users.
 func (u *User) IsAdmin() bool {
 	return u != nil && (u.Role == RoleOwner || u.Role == RoleAdmin) && (u.Scope == "" || u.Scope == ScopeFull)
 }
 
-const userCols = `u.id,u.username,u.role,u.all_projects,u.password_hash='',u.created_at,u.db_query`
+const userCols = `u.id,u.username,u.role,u.all_projects,u.password_hash='',u.created_at,u.db_query,u.terminal`
 
 func scanUser(r scanner) (*User, error) {
 	var u User
-	if err := r.Scan(&u.ID, &u.Username, &u.Role, &u.AllProjects, &u.Pending, &u.CreatedAt, &u.DBQuery); err != nil {
+	if err := r.Scan(&u.ID, &u.Username, &u.Role, &u.AllProjects, &u.Pending, &u.CreatedAt, &u.DBQuery, &u.Terminal); err != nil {
 		return nil, mapErr(err)
 	}
 	return &u, nil
@@ -178,6 +188,12 @@ func (s *Store) SetUserPassword(ctx context.Context, id int64, hash string) erro
 // SetUserDBQuery sets the database query permission.
 func (s *Store) SetUserDBQuery(ctx context.Context, id int64, on bool) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE users SET db_query=? WHERE id=?`, on, id)
+	return err
+}
+
+// SetUserTerminal sets the permission to open terminals.
+func (s *Store) SetUserTerminal(ctx context.Context, id int64, on bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET terminal=? WHERE id=?`, on, id)
 	return err
 }
 

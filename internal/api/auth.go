@@ -124,10 +124,13 @@ var sessionOnly = map[string]bool{
 	"POST /api/backups/panel/jobs":        true,
 	// A new deploy webhook URL is a secret too.
 	"POST /api/apps/{id}/webhook/rotate": true,
-	"POST /api/git/github/manifest":      true,
-	"POST /api/git/gitlab":               true,
-	"PUT /api/git/providers/{id}":        true,
-	"DELETE /api/git/providers/{id}":     true,
+	// A shell in a container can read every secret of its service.
+	"GET /api/apps/{id}/terminal":    true,
+	"GET /api/apps/{id}/terminal/ws": true,
+	"POST /api/git/github/manifest":  true,
+	"POST /api/git/gitlab":           true,
+	"PUT /api/git/providers/{id}":    true,
+	"DELETE /api/git/providers/{id}": true,
 }
 
 // tokenUser authenticates an API token for the REST API. Tokens made for

@@ -66,6 +66,8 @@ type Server struct {
 
 	registry   *docker.RegistryClient
 	imageLimit *limiter // image lookups per user
+
+	terms terminals // open web terminals
 }
 
 func New(st *store.Store, dc *docker.Client, dm *deploy.Manager, ui fs.FS, log *slog.Logger, version string) *Server {
@@ -254,6 +256,10 @@ func (s *Server) Handler() http.Handler {
 	a("DELETE /api/log-destinations/{id}", s.deleteLogDest)
 	a("GET /api/apps/{id}/log-shipping", s.appLogShipping)
 	a("PUT /api/apps/{id}/log-shipping", s.setAppLogShipping)
+
+	// Web terminal: a shell in a running container.
+	a("GET /api/apps/{id}/terminal", s.terminalInfo)
+	a("GET /api/apps/{id}/terminal/ws", s.terminalWS)
 
 	// Database Query tab (read-only).
 	a("GET /api/apps/{id}/query", s.queryInfo)

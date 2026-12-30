@@ -245,6 +245,9 @@ func run(log *slog.Logger) error {
 		log.Info("shutting down")
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		// Shutdown doesn't know about WebSockets: end the shells first, so
+		// none is left running in a container.
+		srv.CloseTerminals(sctx)
 		_ = hs.Shutdown(sctx)
 	}
 	return nil

@@ -417,6 +417,9 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	);`,
+	// The permission to open a shell in containers (off by default;
+	// owners and admins always can).
+	`ALTER TABLE users ADD COLUMN terminal INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate() error {

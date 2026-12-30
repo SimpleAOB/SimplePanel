@@ -29,13 +29,29 @@
     load().catch((e) => (err = e.message));
   });
 
+  // Terminals need developer access somewhere: for everyone with that role,
+  // or a viewer who is a developer on some projects.
+  let canHaveTerminal = $derived(
+    editing?.role === 'developer' || (editing?.role === 'viewer' && !editing.allProjects && Object.values(editing.access).includes('developer')),
+  );
+  function terminalNote(args) {
+    try {
+      const a = JSON.parse(args);
+      if (a.seconds === undefined) return a.root ? 'as root' : '';
+      const why = { denied: ', access was removed', idle: ', left idle', shutdown: ', SimplePanel restarted' }[a.reason] || '';
+      return `after ${a.seconds < 60 ? `${a.seconds}s` : `${Math.round(a.seconds / 60)}m`}${why}`;
+    } catch {
+      return '';
+    }
+  }
+
   function openNew() {
     formErr = '';
-    editing = { username: '', role: 'developer', allProjects: false, access: {}, dbQuery: false };
+    editing = { username: '', role: 'developer', allProjects: false, access: {}, dbQuery: false, terminal: false };
   }
   function openEdit(u) {
     formErr = '';
-    editing = { id: u.id, username: u.username, role: u.role, allProjects: u.allProjects, access: { ...u.access }, dbQuery: u.dbQuery };
+    editing = { id: u.id, username: u.username, role: u.role, allProjects: u.allProjects, access: { ...u.access }, dbQuery: u.dbQuery, terminal: u.terminal };
   }
 
   async function save(e) {
@@ -47,6 +63,7 @@
       allProjects: editing.allProjects,
       access: editing.allProjects ? {} : editing.access,
       dbQuery: editing.role !== 'admin' && editing.dbQuery,
+      terminal: canHaveTerminal && editing.terminal,
     };
     try {
       if (editing.id) {
@@ -123,6 +140,7 @@
             <span class="role {u.role}">{roleLabels[u.role]}</span>
             {#if u.pending}<span class="pending">Invite not used yet</span>{/if}
             {#if u.dbQuery}<span class="perm" title="Can run read-only queries in the databases of their projects">Query databases</span>{/if}
+            {#if u.terminal}<span class="perm" title="Can open a shell in the containers of projects where they are a developer">Open terminals</span>{/if}
           </div>
           <div class="faint small">{accessSummary(u)}</div>
         </div>
@@ -152,6 +170,8 @@
             <div>{e.action.replaceAll('_', ' ')} {#if e.target}<span class="faint">· {e.target}</span>{/if}</div>
             {#if e.args && e.action.includes('quer') || e.action === 'browse table'}
               <div class="faint small mono q">{(() => { try { return JSON.parse(e.args).query; } catch { return ''; } })()}</div>
+            {:else if e.args && e.action.endsWith(' terminal')}
+              <div class="faint small">{terminalNote(e.args)}</div>
             {/if}
             {#if !e.ok && e.error}<div class="small fail">{e.error}</div>{/if}
           </div>
@@ -214,10 +234,14 @@
       <div class="field">
         <span>Permissions</span>
         {#if editing.role === 'admin'}
-          <small>Admins can always query databases (read-only).</small>
+          <small>Admins can always query databases (read-only) and open terminals.</small>
         {:else}
           <label class="check"><input type="checkbox" bind:checked={editing.dbQuery} /> Query databases (read-only)</label>
           <small>Lets them browse tables and run read-only queries on the databases in their projects. Queries go through a read-only database user and are listed in Activity.</small>
+          {#if canHaveTerminal}
+            <label class="check"><input type="checkbox" bind:checked={editing.terminal} /> Open terminals</label>
+            <small>Lets them open a shell in the running containers of projects where they are a developer. In a database's container that means they can change or delete its data. Opening and closing are listed in Activity.</small>
+          {/if}
         {/if}
       </div>
       {#if formErr}<p class="error">{formErr}</p>{/if}
