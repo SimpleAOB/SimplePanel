@@ -417,6 +417,23 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	);`,
+	// v14: zero-downtime updates. health_check is "" (automatic), "http"
+	// or "off"; health_start and stop_grace are seconds (0: default).
+	`ALTER TABLE apps ADD COLUMN health_check TEXT NOT NULL DEFAULT '';
+	ALTER TABLE apps ADD COLUMN health_path TEXT NOT NULL DEFAULT '';
+	ALTER TABLE apps ADD COLUMN health_start INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE apps ADD COLUMN stop_grace INTEGER NOT NULL DEFAULT 0;`,
+	// v15: two-factor sign-in. totp_secret is set while enrolling;
+	// totp_on says whether sign-in asks for a code. totp_last is the time
+	// step of the last code used, so no code works twice.
+	`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT '';
+	ALTER TABLE users ADD COLUMN totp_on INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE users ADD COLUMN totp_last INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE backup_codes (
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		code_hash TEXT NOT NULL,
+		PRIMARY KEY(user_id, code_hash)
+	);`,
 }
 
 func (s *Store) migrate() error {

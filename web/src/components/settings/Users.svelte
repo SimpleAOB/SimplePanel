@@ -19,6 +19,7 @@
   let formErr = $state('');
   let link = $state(null); // { username, url, kind }
   let removing = $state(null);
+  let twoFactorOff = $state(null);
   let copied = $state(false);
   let showAll = $state(false);
 
@@ -83,6 +84,17 @@
     }
   }
 
+  async function removeTwoFactor() {
+    err = '';
+    try {
+      await api.del(`/users/${twoFactorOff.id}/2fa`);
+      await load();
+    } catch (e) {
+      err = e.message;
+    }
+    twoFactorOff = null;
+  }
+
   async function copy(text) {
     try {
       await copyText(text);
@@ -122,6 +134,7 @@
             {u.username}
             <span class="role {u.role}">{roleLabels[u.role]}</span>
             {#if u.pending}<span class="pending">Invite not used yet</span>{/if}
+            {#if u.twoFactor}<span class="perm" title="Signing in takes a code from their phone as well as the password">Two-factor</span>{/if}
             {#if u.dbQuery}<span class="perm" title="Can run read-only queries in the databases of their projects">Query databases</span>{/if}
           </div>
           <div class="faint small">{accessSummary(u)}</div>
@@ -130,6 +143,7 @@
           <div class="actions">
             <button class="btn ghost small" onclick={() => openEdit(u)}>Edit</button>
             <button class="btn ghost small" onclick={() => reset(u)}>{u.pending ? 'New invite link' : 'Reset password'}</button>
+            {#if u.twoFactor}<button class="btn ghost small" onclick={() => (twoFactorOff = u)}>Turn off two-factor</button>{/if}
             <button class="btn ghost small icon" title="Remove {u.username}" aria-label="Remove {u.username}" onclick={() => (removing = u)}><Icon name="trash" size={16} /></button>
           </div>
         {/if}
@@ -240,6 +254,16 @@
       <button class="btn primary" onclick={() => copy(link.url)}>{copied ? 'Copied' : 'Copy'}</button>
     </div>
     <div class="row end"><button class="btn" onclick={() => (link = null)}>Done</button></div>
+  </Modal>
+{/if}
+
+{#if twoFactorOff}
+  <Modal title="Turn off two-factor sign-in for {twoFactorOff.username}?" onclose={() => (twoFactorOff = null)}>
+    <p class="muted">Do this if they lost their phone and backup codes. They are signed out everywhere, and their password alone signs them in until they turn it on again. Make sure the request really came from them.</p>
+    <div class="row end">
+      <button class="btn ghost" onclick={() => (twoFactorOff = null)}>Cancel</button>
+      <button class="btn danger" onclick={removeTwoFactor}>Turn off</button>
+    </div>
   </Modal>
 {/if}
 

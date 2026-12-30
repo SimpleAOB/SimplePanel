@@ -47,6 +47,12 @@ func main() {
 		runPublicProxy()
 		return
 	}
+	if len(os.Args) > 1 {
+		// Nothing else is run through this binary: in particular, there is
+		// no command to recover the owner's account from inside a container.
+		fmt.Fprintf(os.Stderr, "simplepanel: unknown command %q. To recover the owner's account, run \"sudo simplepanel-recover\" in a terminal on the server itself.\n", os.Args[1])
+		os.Exit(2)
+	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
 		log.Error("fatal", "err", err)
@@ -221,6 +227,11 @@ func run(log *slog.Logger) error {
 	cleaner := cleanup.New(cleanup.Config{PanelRepo: env("SP_UPDATE_IMAGE", update.DefaultImage), DiskPath: dataDir}, st, dc, log)
 	cleaner.Start(ctx)
 	srv.UseCleanup(cleaner)
+
+	// Not fatal: the panel works without it, only simplepanel-recover doesn't.
+	if err := srv.ServeRecovery(ctx, filepath.Join(dataDir, "recover.sock"), hostProc()); err != nil {
+		log.Warn("owner recovery is unavailable", "err", err)
+	}
 
 	hs := &http.Server{
 		Addr:              listen,

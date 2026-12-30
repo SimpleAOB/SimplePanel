@@ -262,10 +262,16 @@ func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "this link is invalid or has expired; ask an admin for a new one")
 		return
 	}
+	s.log.Info("password set from link", "user", nu.Username)
+	if nu.TwoFactor {
+		// The link stands in for the password only: signing in still
+		// takes a code.
+		writeJSON(w, 200, map[string]any{"username": nu.Username, "signInNeeded": true})
+		return
+	}
 	if err := s.setSession(w, r, nu.ID); err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("password set from link", "user", nu.Username)
 	writeJSON(w, 200, nu)
 }

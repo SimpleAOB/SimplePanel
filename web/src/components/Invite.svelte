@@ -13,6 +13,7 @@
   let confirm = $state('');
   let error = $state('');
   let busy = $state(false);
+  let saved = $state(false); // password set, but signing in takes a code too
 
   onMount(async () => {
     try {
@@ -32,7 +33,8 @@
     busy = true;
     try {
       const u = await api.post(`/invite/${encodeURIComponent(token)}`, { password });
-      ondone(u);
+      if (u.signInNeeded) saved = true;
+      else ondone(u);
     } catch (err) {
       error = err.message;
     } finally {
@@ -50,6 +52,9 @@
     {#if loadErr}
       <p class="error">{loadErr}</p>
       <a href="#/">Go to sign in</a>
+    {:else if saved}
+      <p>Your new password is saved. Your account uses two-factor sign-in, so sign in with the password and a code from your app.</p>
+      <a class="btn primary" href="#/">Go to sign in</a>
     {:else if !info}
       <p class="muted">Checking your link…</p>
     {:else}

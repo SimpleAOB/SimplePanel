@@ -40,6 +40,25 @@ back. Turn on Advanced view for automatic updates at an hour you choose.
 
 Example: `curl -fsSL … | sudo ACME_EMAIL=you@example.com sh`
 
+### Two-factor sign-in and getting back in
+
+Turn on two-factor sign-in under **Settings → Account**: signing in then
+takes a code from an authenticator app as well as your password. Save the
+backup codes it gives you; each one signs you in once without your phone.
+
+If the owner's password or phone is lost, open a terminal on the server
+itself and run:
+
+```sh
+sudo simplepanel-recover
+```
+
+It sets a new password, turns off two-factor sign-in, or both. It only works
+in a root terminal on the server: SimplePanel refuses it from containers and
+docker commands. Servers installed before this command existed get it by
+running the install command again. Other users can ask an admin for a new
+password link, or to turn off their two-factor sign-in.
+
 ## What you can do in v0.1
 
 - **Deploy from Git**: any public or private (token) HTTPS repository. With

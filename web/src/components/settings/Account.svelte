@@ -1,5 +1,6 @@
 <script>
   import { api } from '../../lib/api.js';
+  import TwoFactor from './TwoFactor.svelte';
   import { ui, data, toggleTheme, roleLabels } from '../../lib/state.svelte.js';
 
   let current = $state('');
@@ -35,6 +36,8 @@
     </div>
   </div>
 </section>
+
+<TwoFactor />
 
 <form class="card" onsubmit={changePassword}>
   <h2>Change password</h2>
