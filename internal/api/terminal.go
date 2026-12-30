@@ -36,13 +36,9 @@ const (
 	termMaxTotal     = 20
 	termMaxInput     = 64 << 10 // bytes per message; the browser splits pastes
 	termWriteTimeout = 20 * time.Second
-)
-
-// Variables so tests don't have to wait.
-var (
-	termIdle    = 30 * time.Minute // without input or output
-	termMaxOpen = 12 * time.Hour
-	termRecheck = 5 * time.Second
+	termIdle         = 30 * time.Minute // without input or output
+	termMaxOpen      = 12 * time.Hour
+	termRecheck      = 5 * time.Second
 )
 
 // terminals keeps track of the open terminals.
@@ -51,6 +47,8 @@ type terminals struct {
 	open   map[*termSession]int64 // -> user id
 	closed bool
 	wg     sync.WaitGroup
+
+	recheck time.Duration // how often access is checked again
 }
 
 type termSession struct {
@@ -326,7 +324,7 @@ func (s *Server) containerUp(ctx context.Context, a *store.App, t *deploy.Termin
 // termWatch ends the terminal when it is forgotten or when the user may no
 // longer have it: signed out, account removed, role or permission changed.
 func (s *Server) termWatch(ctx context.Context, conn *websocket.Conn, uid, appID int64, session string, ts *termSession, start time.Time, last *atomic.Int64) {
-	tick := time.NewTicker(termRecheck)
+	tick := time.NewTicker(s.terms.recheck)
 	defer tick.Stop()
 	for n := 1; ; n++ {
 		select {

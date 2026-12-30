@@ -91,8 +91,6 @@ type termFixture struct {
 }
 
 func newTermFixture(t *testing.T) *termFixture {
-	old := termRecheck
-	termRecheck = 20 * time.Millisecond
 	dir, err := os.MkdirTemp("", "sp") // short, for the socket's path
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +110,7 @@ func newTermFixture(t *testing.T) *termFixture {
 	dc := docker.New(filepath.Join(dir, "d.sock"))
 	dm := deploy.NewManager(deploy.Config{Network: "simplepanel", ProxyDir: t.TempDir(), WorkDir: t.TempDir()}, st, dc, log)
 	f.srv = New(st, dc, dm, fstest.MapFS{"index.html": {Data: []byte("ui")}}, log, "test")
+	f.srv.terms.recheck = 20 * time.Millisecond // before it serves anything
 	f.ts = httptest.NewServer(f.srv.Handler())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -121,7 +120,6 @@ func newTermFixture(t *testing.T) *termFixture {
 		ds.Close()
 		st.Close()
 		os.RemoveAll(dir)
-		termRecheck = old
 	})
 	jar, _ := cookiejar.New(nil)
 	f.owner = &http.Client{Jar: jar}

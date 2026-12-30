@@ -80,6 +80,7 @@ func New(st *store.Store, dc *docker.Client, dm *deploy.Manager, ui fs.FS, log *
 		git:          gitprovider.New(),
 		registry:     docker.NewRegistryClient(),
 		imageLimit:   newLimiter(30, time.Minute),
+		terms:        terminals{recheck: termRecheck},
 	}
 }
 
