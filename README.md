@@ -90,7 +90,8 @@ Example: `curl -fsSL … | sudo ACME_EMAIL=you@example.com sh`
   bucket** lists backups made by another server, for moving to a new one.
 - **Monitoring**: CPU, memory, disk and network history for the server and
   every service, from 1 hour to 30 days, with no extra containers. Alerts
-  when usage stays high, and when a service keeps crashing.
+  when usage stays high, and when a service keeps crashing. Switch a
+  project's overview to **Graphs** to see all its services at once.
 - **Users and roles**: invite people with a link. **Owner** and **Admin**
   manage everything; **Developers** create, configure and deploy in the
   projects you pick; **Viewers** only look. Every change is in the
