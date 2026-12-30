@@ -4,17 +4,11 @@
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { bytes, rate, pct } from '../lib/format.js';
+  import { ranges, isLong, memLimitOf, cpuLimitOf } from '../lib/metrics.js';
   import Chart from './Chart.svelte';
 
   let { path, server = false } = $props();
 
-  const ranges = [
-    ['1h', '1 hour'],
-    ['6h', '6 hours'],
-    ['24h', '24 hours'],
-    ['7d', '7 days'],
-    ['30d', '30 days'],
-  ];
   let range = $state('1h');
   let m = $state(null);
   let err = $state('');
@@ -38,9 +32,9 @@
 
   let pts = $derived(m?.samples ?? []);
   let last = $derived(pts[pts.length - 1]);
-  let long = $derived(range === '7d' || range === '30d');
-  let memLimit = $derived(m?.memoryLimitMb ? m.memoryLimitMb * 1048576 * Math.max(1, m.replicas || 1) : 0);
-  let cpuCap = $derived(server || !m?.cpuLimit || !m?.host?.cpus ? 0 : (m.cpuLimit * Math.max(1, m.replicas || 1) * 100) / m.host.cpus);
+  let long = $derived(isLong(range));
+  let memLimit = $derived(memLimitOf(m));
+  let cpuCap = $derived(server ? 0 : cpuLimitOf(m));
 </script>
 
 <div class="metrics">
