@@ -109,6 +109,12 @@ func hasBearer(r *http.Request) bool {
 var sessionOnly = map[string]bool{
 	"POST /api/logout":                        true,
 	"POST /api/me/password":                   true,
+	"GET /api/me/2fa":                         true,
+	"POST /api/me/2fa/setup":                  true,
+	"POST /api/me/2fa/enable":                 true,
+	"POST /api/me/2fa/disable":                true,
+	"POST /api/me/2fa/codes":                  true,
+	"DELETE /api/users/{id}/2fa":              true,
 	"POST /api/tokens":                        true,
 	"DELETE /api/tokens/{id}":                 true,
 	"POST /api/users":                         true,
@@ -204,6 +210,7 @@ type credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Code     string `json:"code"` // setup code, see setupCode
+	OTP      string `json:"otp"`  // two-factor or backup code, for sign-in
 }
 
 // setupCode is the one-time code the installer prints. Until the admin
@@ -304,6 +311,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !check([]byte(hash)) {
+		return
+	}
+	if u.TwoFactor && !s.loginSecondFactor(w, r, u, key, c.OTP) {
 		return
 	}
 	s.loginFails.Undo(key)

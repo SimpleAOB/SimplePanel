@@ -58,6 +58,7 @@ type Server struct {
 
 	loginLimit   *limiter
 	loginFails   *limiter // failed sign-ins per IP
+	codeFails    *limiter // wrong two-factor codes per user
 	hookLimit    *limiter
 	mcpAuthLimit *limiter // failed MCP token attempts per IP
 
@@ -73,6 +74,7 @@ func New(st *store.Store, dc *docker.Client, dm *deploy.Manager, ui fs.FS, log *
 		store: st, docker: dc, deploy: dm, ui: ui, log: log, version: version,
 		loginLimit:   newLimiter(10, 5*time.Minute),
 		loginFails:   newLimiter(10, 5*time.Minute),
+		codeFails:    newLimiter(5, 15*time.Minute),
 		hookLimit:    newLimiter(30, time.Minute),
 		mcpAuthLimit: newLimiter(20, 10*time.Minute),
 		git:          gitprovider.New(),
@@ -119,6 +121,11 @@ func (s *Server) Handler() http.Handler {
 	a("POST /api/logout", s.logout)
 	a("GET /api/me", s.me)
 	a("POST /api/me/password", s.changePassword)
+	a("GET /api/me/2fa", s.getTwoFactor)
+	a("POST /api/me/2fa/setup", s.setupTwoFactor)
+	a("POST /api/me/2fa/enable", s.enableTwoFactor)
+	a("POST /api/me/2fa/disable", s.disableTwoFactor)
+	a("POST /api/me/2fa/codes", s.newBackupCodes)
 	a("GET /api/system", s.system)
 	a("GET /api/capacity", s.getCapacity)
 	a("PUT /api/capacity/settings", s.putCapacitySettings)
@@ -144,6 +151,7 @@ func (s *Server) Handler() http.Handler {
 	a("PUT /api/users/{id}", s.updateUser)
 	a("DELETE /api/users/{id}", s.deleteUser)
 	a("POST /api/users/{id}/reset", s.resetUser)
+	a("DELETE /api/users/{id}/2fa", s.removeUserTwoFactor)
 
 	a("GET /api/metrics/server", s.serverMetrics)
 	a("GET /api/apps/{id}/metrics", s.appMetrics)
@@ -508,6 +516,17 @@ func (l *limiter) Undo(key string) {
 	if w, ok := l.hits[key]; ok && w.n > 0 {
 		w.n--
 	}
+}
+
+// Reset forgets every hit counted for key, or for all keys if it's empty.
+func (l *limiter) Reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if key == "" {
+		clear(l.hits)
+		return
+	}
+	delete(l.hits, key)
 }
 
 func (l *limiter) Allow(key string) bool {

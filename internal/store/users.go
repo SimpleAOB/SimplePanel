@@ -70,6 +70,7 @@ type User struct {
 	// DBQuery lets a Developer or Viewer use the database Query tab
 	// (read-only). Owners and admins can always.
 	DBQuery   bool  `json:"dbQuery"`
+	TwoFactor bool  `json:"twoFactor"` // sign-in also asks for a code
 	CreatedAt int64 `json:"createdAt"`
 
 	// Scope caps what the request may do when it comes from an API token
@@ -90,11 +91,11 @@ func (u *User) IsAdmin() bool {
 	return u != nil && (u.Role == RoleOwner || u.Role == RoleAdmin) && (u.Scope == "" || u.Scope == ScopeFull)
 }
 
-const userCols = `u.id,u.username,u.role,u.all_projects,u.password_hash='',u.created_at,u.db_query`
+const userCols = `u.id,u.username,u.role,u.all_projects,u.password_hash='',u.created_at,u.db_query,u.totp_on`
 
 func scanUser(r scanner) (*User, error) {
 	var u User
-	if err := r.Scan(&u.ID, &u.Username, &u.Role, &u.AllProjects, &u.Pending, &u.CreatedAt, &u.DBQuery); err != nil {
+	if err := r.Scan(&u.ID, &u.Username, &u.Role, &u.AllProjects, &u.Pending, &u.CreatedAt, &u.DBQuery, &u.TwoFactor); err != nil {
 		return nil, mapErr(err)
 	}
 	return &u, nil

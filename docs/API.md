@@ -17,7 +17,7 @@ curl -H "Authorization: Bearer sp_..." https://panel.example.com/api/projects
 - Tokens made under **Connect an AI** work only on the MCP endpoint, not on
   this API, so an AI assistant can't use the REST API to read secrets.
 - Tokens can't manage users, tokens or Git connections, change your
-  password, or reveal a backup encryption key. Sign in to the panel for that.
+  password or two-factor sign-in, or reveal a backup encryption key. Sign in to the panel for that.
 - Changes made with a token are in the activity log with source `api`.
 - Requests signed in with the browser cookie must also send
   `X-SimplePanel: 1` on anything but GET (CSRF protection). Bearer requests
