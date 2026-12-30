@@ -67,6 +67,14 @@ export function setPanelWidth(w) {
   save('sp-panel-width', String(ui.panelWidth));
 }
 
+// The project overview's metrics: small numbers or large graphs, and the
+// graphs' time range. Remembered per browser.
+export const overview = $state({ size: load('sp-overview-size', 'small'), range: load('sp-overview-range', '1h') });
+export function setOverview(k, v) {
+  overview[k] = v;
+  save(`sp-overview-${k}`, v);
+}
+
 // Log viewer preferences, remembered per browser.
 function loadJSON(key, fallback) {
   try {
